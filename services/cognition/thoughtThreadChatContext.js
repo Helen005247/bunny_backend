@@ -23,6 +23,26 @@ const GENERIC_MATCHES = new Set([
     'about', 'that', 'what', 'this', 'with', 'have', 'something',
 ])
 const RECALL_CUE = /(之前|上次|以前|原来|还记得|记不记得|想好|考虑|琢磨|构思|草稿|文案|朋友圈|想写|想说|要写|写什么|写过|写了|写好|继续|进展|计划|准备|那段|那个想法|还在想|后来|想到了|定下来|draft|plan|planned|previously|earlier|remember|finished|progress|thought about)/iu
+// Phase 5A: conservative Chinese topic bridge for relationship reciprocity.
+// This is NOT generic embedding search. Both sides must express BOTH intimacy
+// and scorekeeping; one shared, vague two-character term is not sufficient.
+// Do not broaden GENERIC_MATCHES or lower the lexical threshold.
+const RELATIONSHIP_FACET = /(亲近|亲密|相处|感情|爱情|爱意|恋爱|情侣|伴侣|两个人)/u
+const RECIPROCITY_FACET = /(输赢|计较|算账|得失|谁付出|付出得更多|付出更多|谁先低头|谁先道歉|谁先让步|谁对谁错|算得一样多)/u
+const COMPETITION_CONTEXT = /(足球|篮球|球赛|比赛|电竞|比分|考试|游戏排名)/u
+
+function semanticAnchorScore(message, title) {
+    const query = compact(message)
+    const topic = compact(title)
+    if (!query || !topic) return 0
+    // Avoid bringing relationship Threads into sports/exam discussions.
+    if (COMPETITION_CONTEXT.test(query)) return 0
+    return RELATIONSHIP_FACET.test(query) &&
+        RELATIONSHIP_FACET.test(topic) &&
+        RECIPROCITY_FACET.test(query) &&
+        RECIPROCITY_FACET.test(topic) ? 10 : 0
+}
+
 const EXPLICIT_DRAFT_REQUEST = /(草稿|原文|写了什么|写的什么|写成什么|怎么写|什么内容|写什么|想说什么|给我看|给我读|读一下|发我|展示|想到了什么|具体怎么想|具体想法|draft|show me|what did you write)/iu
 
 function compact(value) {
@@ -69,7 +89,8 @@ function commonAnchorScore(message, title) {
 }
 
 function isRelevant(message, title) {
-    const score = commonAnchorScore(message, title)
+    const score = Math.max(commonAnchorScore(message, title),
+        semanticAnchorScore(message, title))
     // Two-character anchor (e.g. "生日") is too weak by itself; it needs an
     // explicit recall/ongoing-work cue. Three or more salient Han chars are
     // strong enough without the cue.
@@ -180,7 +201,8 @@ async function buildThoughtThreadChatContext({
                 (thread.status !== 'completed' ||
                     (typeof thread.result === 'string' && thread.result.trim())))
         const scoreRecords = (query, allowShortAnchor) => validRecords
-            .map((thread) => ({ thread, score: commonAnchorScore(query, thread.title) }))
+            .map((thread) => ({ thread, score: Math.max(commonAnchorScore(query, thread.title),
+                semanticAnchorScore(query, thread.title)) }))
             .filter(({ score }) => score >= 9 || (allowShortAnchor && score >= 3))
             .sort((a, b) => b.score - a.score ||
                 (a.thread.status === 'completed' ? 0 : 1) -

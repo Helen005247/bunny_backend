@@ -19084,6 +19084,10 @@ app.post(
                         currentMessageAt: userMessage?.created_at,
                     })
                     thoughtThreadReplyContext = recall.context || ''
+                    if (process.env.COGNITION_THREAD_RECALL_DIAGNOSTICS === 'true') {
+                        // Count only; never print user messages, Thread IDs or content.
+                        console.info(`[thought-thread-recall] matched=${Number(recall.matched) || 0}; unavailable=${Boolean(recall.unavailable)}`)
+                    }
                     if (recall.unavailable) {
                         console.warn('[thought-thread-recall] read unavailable, chat continues')
                     }

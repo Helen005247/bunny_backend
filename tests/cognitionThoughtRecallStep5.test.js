@@ -205,3 +205,40 @@ test('Step 5: production chat is wired before BOTH streaming and normal response
         /agentIdentity\.agentId === 'star' \|\| agentIdentity\.agentId === 'guai'/)
     assert.match(src, /const \{ buildThoughtThreadChatContext \} = require\('\.\/services\/cognition\/thoughtThreadChatContext'\)/)
 })
+
+
+test('Phase 5A: natural intimacy/scorekeeping phrasing can recall a completed Thread', async () => {
+    const title = '不把亲近变成输赢，也不以退开藏起爱意'
+    const message = '我有时候觉得，两个人明明很亲近，却还是会不自觉地计较谁付出得更多、谁先低头。你怎么看？'
+    const db = fakeDb([row({ title, result: '相互靠近不是判定谁输谁赢。' })])
+    assert.equal(commonAnchorScore(message, title), 3)
+    assert.equal(isRelevant(message, title), true)
+    const response = await recall(db, message)
+    assert.equal(response.matched, 1)
+    assert.match(response.context, /相互靠近不是判定谁输谁赢/)
+    assert.doesNotMatch(response.context, /不应在普通回复中展示的内部草稿/)
+})
+
+test('Phase 5A: semantic bridge refuses weak overlap and unrelated competitions', async () => {
+    const title = '不把亲近变成输赢，也不以退开藏起爱意'
+    const db = fakeDb([row({ title, result: '私密的历史结论' })])
+    for (const message of [
+        '最近和你很亲近，晚上想吃点什么？',
+        '这场足球比赛的输赢真难说，亲近的朋友都在看。',
+        '今天想和你讨论一点普通的日常安排。',
+        '怎样看待考试输赢？',
+    ]) {
+        assert.equal(isRelevant(message, title), false, message)
+        assert.equal((await recall(db, message)).matched, 0, message)
+    }
+})
+
+test('Phase 5A: new recall still scopes users and agents', async () => {
+    const title = '不把亲近变成输赢，也不以退开藏起爱意'
+    const message = '两个人明明很亲近，为什么还会计较谁付出更多？'
+    const db = fakeDb([
+        row({ title, user_id: B, result: 'FOREIGN_USER_SECRET' }),
+        row({ title, agent_id: 'guai', result: 'OTHER_AGENT_SECRET' }),
+    ])
+    assert.deepEqual(await recall(db, message), { context: '', matched: 0 })
+})
