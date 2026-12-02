@@ -48,3 +48,11 @@ jobs:
           COGNITION_USER_ID: ${{ secrets.COGNITION_USER_ID }}
           COGNITION_TICK_SECRET: ${{ secrets.COGNITION_TICK_SECRET }}
         run: node scripts/cognition-heartbeat.js
+
+      - name: Process pending Cognition Diary job (real database)
+        if: ${{ always() }}
+        env:
+          COGNITION_DIARY_ENDPOINT: https://bunny-backend-19g1.onrender.com/internal/cognition/diary-drain
+          COGNITION_USER_ID: ${{ secrets.COGNITION_USER_ID }}
+          COGNITION_TICK_SECRET: ${{ secrets.COGNITION_TICK_SECRET }}
+        run: node scripts/cognition-diary-drain.js

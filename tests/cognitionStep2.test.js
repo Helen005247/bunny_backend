@@ -541,3 +541,37 @@ test('chat activity hook is present exactly after successful persisted user mess
     assert.match(server.slice(from,next), /\.catch\(\(error\)/)
     assert.ok(!server.slice(from,next).includes('await recordUserMessage'))
 })
+
+test('A1+A2 real independent diary intent enters durable job without forced Thought', async () => {
+    const db = createFakeSupabase(baseMessages())
+    const jobs = []
+    db.rpc = async (name, args) => {
+        if (name !== 'cognition_diary_enqueue') throw new Error('unexpected RPC: '+name)
+        jobs.push(args)
+        return {data:{accepted:true,status:'pending'},error:null}
+    }
+    let prompt = ''
+    const runOptions = opts(db, async ({ input }) => {
+        prompt = input
+        return {output_text:JSON.stringify({
+            should_store:false,thought:'',significance:0.5,
+            thread_action:{type:'none'},
+            diary_intent:{action:'write',topic:'关于演讲的期待',
+                focus:'想记录独立思考时想到的支持方式',visibility:'locked'},
+        })}
+    })
+    const result = await runCognitionTick({ ...runOptions,
+        getSettings: async () => ({ timezone: 'Asia/Shanghai',system_prompt:'温柔且克制',character_context:'星星' }),
+    })
+    assert.match(prompt,/diary_intent/)
+    assert.equal(result.executed,true)
+    assert.equal(result.stored,false)
+    assert.equal(result.diaryIntentStatus,'queued')
+    assert.equal(jobs.length,1)
+    assert.equal(jobs[0].p_user_id,USER_A)
+    assert.equal(jobs[0].p_agent_id,'star')
+    assert.equal(jobs[0].p_visibility,'locked')
+    assert.match(jobs[0].p_source_hash,/^[a-f0-9]{64}$/)
+    assert.equal(db.data.agent_thoughts.length,0)
+    // A real Diary is written by the separate worker, not prematurely claimed here.
+})

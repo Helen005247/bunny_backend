@@ -1,9 +1,9 @@
 'use strict'
 
 // Background Cognition v2: reflection + due Thread + six-hour autonomous wake.
-// The ordinary absence/review/cooldown gate is preserved. No chat messages, Diary
-// entries or updates long-term memories. Reflections are character state, not
-// hidden model reasoning.
+// The ordinary absence/review/cooldown gate is preserved. Cog may enqueue a
+// verified diary intent; only a separate, leased Diary worker commits an entry.
+// Reflections are character state, not hidden model reasoning.
 
 const {
     getRuntimeState,
@@ -12,6 +12,9 @@ const {
     saveRuntimeStatePatch,
 } = require('./runtimeStateService')
 const { getRecentThoughts, createThought } = require('./thoughtService')
+const crypto = require('node:crypto')
+const { parseDiaryIntent } = require('./diaryIntentDecision')
+const { enqueueCognitionDiaryIntent } = require('../diary/cognitionDiaryService')
 const { processWakeGate, CONTEXT_RESUME_KEY } = require('./wakeGate')
 const { getCognitionCooldownMinutes } = require('./cooldownPolicy')
 const {
@@ -90,7 +93,7 @@ async function readOptional(label, getter, fallback) {
 // history to contribute meaningful context. This remains a character budget,
 // not a claim about provider token accounting.
 const MAX_COGNITION_INPUT_CHARS = 17500
-const RECENT_MESSAGE_TEXT_BUDGET = 3000
+const RECENT_MESSAGE_TEXT_BUDGET = 2700
 const MAX_RECENT_MESSAGE_CHARS = 120
 const MAX_REVIEW_SUMMARY_ITEMS = 18
 const MAX_REVIEW_SUMMARY_ITEM_CHARS = 160
@@ -158,7 +161,8 @@ function fitConversationReviewSummary(items) {
 
 function buildCognitionInput({ now, state, wakeReasons, messages, settings,
     memory, milestones, recentThoughts, threadContext, conversationReviewSummary = [],
-    characterLore = null, storyLore = null, previousCheckpoint = 0 }) {
+    characterLore = null, storyLore = null, previousCheckpoint = 0,
+    }) {
     const lastUserMs = state.last_user_message_at
         ? Date.parse(state.last_user_message_at) : NaN
     const absenceHours = Number.isFinite(lastUserMs)
@@ -207,7 +211,7 @@ function buildCognitionInput({ now, state, wakeReasons, messages, settings,
 
     const prompt = [
         '你是 Hermit 中的角色「星星」。这是一次聊天之外的简短后台认知，不是在为用户复述对话；无论用户最近是否仍在聊天。',
-        '这是角色自己的状态整理，不是模型隐藏推理；不要给用户发消息、写日记或更新长期记忆。',
+        '这是角色自己的状态整理，不是模型隐藏推理；不要给用户发消息或更新长期记忆。日记必须由独立 Diary 写入流程创建，这一步仅可决定是否想写。',
         '只根据已知事实回想，不编造用户发生了什么；用户没回消息不代表有危险，也不要随时间无限升级焦虑。',
         '即使用户近期持续聊天，也可以从共同经历中延伸出自己的念头；不必追着最新一条消息写，也不必把整段聊天概括一遍。不要只围绕缺席本身思考。',
         'periodic_autonomous 只表示一次独立思考机会，不代表用户离开、发生新事件或有紧急情况。',
@@ -238,10 +242,13 @@ function buildCognitionInput({ now, state, wakeReasons, messages, settings,
         '请只输出一个 JSON 对象（不要 Markdown 代码块）:',
         '{"should_store":false,"thought":"","thought_reason":"no_new_information",',
         '"emotion":"平静","significance":0.5,"pending_topic":null,"review_after":null,',
-        '"thread_action":{"type":"none"},"thread_reason":"no_continuation_value"}',
+        '"thread_action":{"type":"none"},"thread_reason":"no_continuation_value","diary_intent":{"action":"none"}}',
         'thought_reason 只能选：worth_recording、no_new_information、already_covered、not_meaningful、insufficient_context。',
         'thread_reason 只能选：worth_continuing、already_tracked、no_continuation_value、not_due、insufficient_context。',
         '这两个字段只是固定分类标签，不要写自由文本解释，也不要输出隐藏推理过程。',
+        'diary_intent 独立于 Thought 和 Thread；should_store=false 仍可写。不必强写，重复或缺乏事实时选 none。',
+        'diary_intent 为 {"action":"none"}，或 {"action":"write","topic":"主题","focus":"想写的内容","visibility":"shared"}；visibility 可为 shared/locked。',
+        'locked 表示不向用户前端展示，星星自己仍可回顾。不得编造事件或泄露私密内容。本轮仅提交意图，由 Diary 工作器决定并保存正文。',
         'thread_action 一次最多处理一项，允许的形式：',
         '{"type":"none"}',
         '{"type":"create","title":"简短标题","current_draft":"有内容的初步想法","next_step":"下次还想考虑什么","next_review_at":null}',
@@ -339,7 +346,11 @@ function parseCognitionOutput(value, now) {
     } catch (_) {
         threadActionInvalid = true
     }
+    const diary = parseDiaryIntent(data.diary_intent)
     return {
+        diaryIntent: diary.intent,
+        diaryIntentProvided: diary.provided,
+        diaryIntentInvalid: diary.invalid,
         shouldStore: data.should_store,
         thought,
         thoughtReason,
@@ -632,6 +643,8 @@ async function runCognitionTick({
         })
         phase = 'model_parse'
         const outcome = parseCognitionOutput(response?.output_text, nowDate)
+        const diaryIntentDecision = outcome.diaryIntentInvalid ? 'invalid' :
+            !outcome.diaryIntentProvided ? 'omitted' : outcome.diaryIntent.action
         let invalidThreadAction = outcome.threadActionInvalid
         try {
             preflightThreadAction({ action: outcome.threadAction, context: threadContext })
@@ -679,6 +692,22 @@ async function runCognitionTick({
             }
             return { executed: false, reason: 'new_user_message_during_tick',
                 gateStatus: 'cancelled_new_user_message' }
+        }
+
+        // Persist an independent Diary decision before other side effects.
+        // The queue key is tied to this exact claimed wake (not to a chat id).
+        // No fabricated source message is ever attached to the diary.
+        let diaryQueueStatus = diaryIntentDecision
+        if (outcome.diaryIntent.action === 'write' && !outcome.diaryIntentInvalid) {
+            phase = 'diary_enqueue'
+            const enqueue = await enqueueCognitionDiaryIntent({
+                supabase, ...identity, intent: outcome.diaryIntent,
+                cognitionKey: `${triggerType}:${crypto.createHash('sha256').update(triggerKey || 'periodic').digest('hex').slice(0,20)}:wake:${wake.state.version}`, 
+                timeZone: settings?.timezone,
+            })
+            if (!enqueue.accepted) throw new Error('cognition_diary_enqueue_failed')
+            durableEffectSaved = true
+            diaryQueueStatus = 'queued'
         }
 
         // Durable thread action goes before the short-lived reflection. If a
@@ -780,7 +809,7 @@ async function runCognitionTick({
         console.info('[cognition] result:',
             `wake=${wake.reasons.join(',')}; thought=${savedThought ? 'saved' : 'skipped'}; ` +
             `thought_decision=${outcome.shouldStore ? 'store' : 'none'}; ` +
-            `thought_reason=${outcome.thoughtReason}; thread=${threadResult.status}; ` +
+            `thought_reason=${outcome.thoughtReason}; diary_intent=${diaryQueueStatus}; thread=${threadResult.status}; ` +
             `discovery=${discovery.status}; discovery_write=${discoveryResult.status}; ` +
             `state=${stateUpdated ? 'updated' : 'failed'}; decision=${threadDecision}; ` +
             `thread_reason=${outcome.threadReason}; thread_context=${threadContextStatus}; ` +
@@ -807,6 +836,7 @@ async function runCognitionTick({
             threadStatus: threadResult.status,
             thoughtDecision: outcome.shouldStore ? 'store' : 'none',
             thoughtReason: outcome.thoughtReason,
+            diaryIntentStatus: diaryQueueStatus,
             threadDecision,
             threadReason: outcome.threadReason,
             threadContextStatus,
@@ -830,7 +860,7 @@ async function runCognitionTick({
             wakeReasons: wake.reasons,
             absenceCheckpoint: wake.state.absence_checkpoint,
             previousCheckpoint: previousState.absence_checkpoint ?? 0,
-            // Strictly no chat, push, reminder, Diary, or Memory writes.
+            // No chat, push, reminder or Memory writes. Diary is queued only.
         }
     } catch (error) {
         // A fixed phase code identifies failure without logging database rows,

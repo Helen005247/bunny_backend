@@ -10,6 +10,7 @@ const { DateTime } = require('luxon')
 const createGlanceRouter = require('./routes/glance')
 const createMilestonesRouter = require('./routes/milestones')
 const createCognitionRouter = require('./routes/cognition')
+const createCognitionDiaryRouter = require('./routes/cognitionDiary')
 const { createInternalDiaryRouter, createUserDiaryRouter } = require('./routes/diary')
 const createImagesRouter = require('./routes/images')
 const createVisualIdentityRouter = require('./routes/visualIdentity')
@@ -295,6 +296,13 @@ app.use(
         }),
     })
 )
+
+// Real Cognition -> Diary queue processor, on the EXISTING two Action schedules.
+app.use('/internal/cognition', createCognitionDiaryRouter({
+    supabase,
+    callModel: createCognitionModelCaller({ callModelWithRetry }),
+    getSettings: getGlobalSettings,
+}))
 
 // Diary v1: separate scheduler, not gated by Background Cognition.
 // Uses the existing server-only Cognition secret and model connection.
