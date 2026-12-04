@@ -220,3 +220,32 @@ test('Context auto-resume is bounded and rejects failed checkpoint', async () =>
         log: () => {},
     }), /runtime state update failed/)
 })
+
+test('completed stale-session review exits cleanly and exposes only bounded diagnostics', async () => {
+    const result = await sendHeartbeat({ ...args,
+        fetchImpl: async () => jsonResponse({
+            ok: true, executed: false, stored: false,
+            reason: 'context_review_completed', outcome: 'context_review_completed',
+            gateStatus: 'executed', stateUpdated: true,
+            wakeReasons: ['context_review_pending'],
+            contextReview: { status: 'reviewed', reviewedMessages: 4, remainingMessages: 0 },
+            thought: 'NEVER_LOG_PRIVATE_THOUGHT',
+        }),
+    })
+    assert.equal(result.reason, 'context_review_completed')
+    assert.equal(result.outcome, 'context_review_completed')
+    const line = formatHeartbeatLog(result)
+    assert.match(line, /reason=context_review_completed/)
+    assert.match(line, /outcome=context_review_completed/)
+    assert.match(line, /review=reviewed/)
+    assert.equal(line.includes('NEVER_LOG_PRIVATE_THOUGHT'), false)
+
+    const { runAutoResume } = require('../scripts/cognition-heartbeat')
+    let called = 0
+    const finished = await runAutoResume({ ...args,
+        send: async () => { called++; return result },
+        log: () => {},
+    })
+    assert.equal(finished.status, 'finished')
+    assert.equal(called, 1)
+})

@@ -26,7 +26,7 @@ const SAFE_THREAD_DECISIONS = new Set([
     'complete', 'abandon',
 ])
 const SAFE_THREAD_CONTEXT_STATUSES = new Set(['empty', 'eligible', 'unavailable'])
-const SAFE_OUTCOMES = new Set(['complete', 'partial', 'skipped', 'context_review_partial'])
+const SAFE_OUTCOMES = new Set(['complete', 'partial', 'skipped', 'context_review_partial', 'context_review_completed'])
 const MAX_AUTO_RESUME_ROUNDS = 14
 const MAX_AUTO_RESUME_MS = 20 * 60 * 1000
 const AUTO_RESUME_DELAY_MS = 5000
@@ -142,7 +142,8 @@ async function sendHeartbeat({ endpoint, userId, secret,
             stored: result.stored === true,
             reason: result.executed ? null : (
                 ['cooldown', 'wake_gate_skipped', 'no_user_messages',
-                    'new_user_message_during_tick', 'context_review_partial'].includes(result.reason)
+                    'new_user_message_during_tick', 'context_review_partial',
+                    'context_review_completed'].includes(result.reason)
                     ? result.reason : 'skipped'),
         }
         if (SAFE_OUTCOMES.has(result.outcome)) {
@@ -204,7 +205,8 @@ function formatHeartbeatLog(result) {
     // they are called directly with an untrusted object.
     const reason = result.executed === true ? 'none' : (
         ['cooldown', 'wake_gate_skipped', 'no_user_messages',
-            'new_user_message_during_tick', 'context_review_partial'].includes(result.reason)
+            'new_user_message_during_tick', 'context_review_partial',
+                    'context_review_completed'].includes(result.reason)
             ? result.reason : 'skipped')
     const detail = [
         `outcome=${safeDiagnostic(result.outcome, SAFE_OUTCOMES)}`,

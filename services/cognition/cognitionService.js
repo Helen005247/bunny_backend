@@ -465,6 +465,21 @@ async function runCognitionTick({
             pendingReasons: wake.pendingReasons || [] }
     }
 
+    // A checkpoint may belong to an older chat session if the user started
+    // a new one while review was pending. Finish that exact session's review
+    // without turning its stale context into a new Cognition decision.
+    // PostgREST accepts either string or numeric ids; retain the incoming
+    // column's primitive type for in-memory parity and numeric session ids.
+    const resumeSessionKey = wake.reasons.includes('context_review_pending')
+        ? wake.state.metadata?.[CONTEXT_RESUME_KEY]?.sessionId : null
+    const reviewingPriorSession = resumeSessionKey != null &&
+        String(resumeSessionKey) !== String(latestUser.session_id)
+    const reviewSessionId = reviewingPriorSession &&
+        typeof latestUser.session_id === 'number' && /^\d+$/.test(resumeSessionKey) &&
+        Number.isSafeInteger(Number(resumeSessionKey))
+        ? Number(resumeSessionKey)
+        : (reviewingPriorSession ? resumeSessionKey : latestUser.session_id)
+
     let durableEffectSaved = false
     let workingState = wake.state
     let phase = 'load_context'
@@ -473,7 +488,7 @@ async function runCognitionTick({
             previousThoughtsRead, threadContextRead] = await Promise.all([
             readCognitionConversation({
                 supabase, userId: identity.userId, agentId: identity.agentId,
-                sessionId: latestUser.session_id, latestUser, metadata: wake.state.metadata,
+                sessionId: reviewSessionId, latestUser, metadata: wake.state.metadata,
                 now: nowDate,
             }),
             readOptional('settings', () => getSettings?.(identity.userId), null),
@@ -553,6 +568,29 @@ async function runCognitionTick({
                 },
                 stateUpdated: durableEffectSaved,
                 wakeReasons: wake.reasons,
+            }
+        }
+
+        if (reviewingPriorSession) {
+            // The old review is now checkpointed through its last historical
+            // chunk. Do not run a model decision with a different session's
+            // newest user message. The next ordinary wake can use that fresh
+            // session; this resume neither resets the six-hour clock nor
+            // writes any Thought, Thread, or Diary intent.
+            return {
+                executed: false, reason: 'context_review_completed',
+                outcome: 'context_review_completed', reviewOnly: true,
+                gateStatus: 'executed', stateUpdated: true,
+                wakeReasons: wake.reasons,
+                contextReview: {
+                    status: contextReview.status,
+                    recentMessageCount: contextReview.recentMessageCount,
+                    reviewedMessages: contextReview.reviewedMessages,
+                    remainingMessages: contextReview.remainingMessages,
+                    reviewedChunks: contextReview.reviewedChunks,
+                    totalChunks: contextReview.totalChunks,
+                    summaryItems: contextReview.summaryItems,
+                },
             }
         }
 

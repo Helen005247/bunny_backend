@@ -820,7 +820,7 @@ test('auto-resume: pending lease serializes concurrent claims and does not move 
         now: DATE('2026-10-15T12:03:11.000Z') }).shouldWake, true)
 })
 
-test('auto-resume: new user activity cancels only the pending resume marker', async () => {
+test('auto-resume: new user activity preserves the pending review marker and lease', async () => {
     const db = fakeDb()
     const { CONTEXT_RESUME_KEY } = require('../services/cognition/wakeGate')
     const earlier = '2026-10-15T10:00:00.000Z'
@@ -833,6 +833,125 @@ test('auto-resume: new user activity cancels only the pending resume marker', as
     })
     await recordUserMessage({ supabase: db, userId: A,
         messageAt: '2026-10-15T10:01:00.000Z' })
-    assert.equal(db.rows.agent_runtime_state[0].metadata[CONTEXT_RESUME_KEY], undefined)
+    assert.deepEqual(db.rows.agent_runtime_state[0].metadata[CONTEXT_RESUME_KEY], {
+        status: 'pending', sessionId: '2', dueAt: earlier, leaseUntil: null,
+    })
     assert.equal(db.rows.agent_runtime_state[0].metadata.other, 'keep')
+    assert.equal(db.rows.agent_runtime_state[0].last_user_message_at,
+        '2026-10-15T10:01:00.000Z')
+    assert.equal(db.rows.agent_runtime_state[0].absence_checkpoint, 0)
+})
+
+// Production path regression: a real request fails partway through Context
+// Review, a new message arrives, then the existing Heartbeat resumes without
+// resetting cooldown or duplicating a model decision.
+test('auto-resume: Context Review 500 followed by new chat keeps the checkpoint and completes', async () => {
+    const db = fakeDb()
+    db.rows.messages = Array.from({ length: 82 }, (_, index) => ({
+        id: index + 1, user_id: A, session_id: 2,
+        role: index % 2 === 0 ? 'user' : 'assistant', visible: true,
+        channel: 'text', content: `old message ${index} ` + 'x'.repeat(1700),
+        created_at: new Date(Date.parse('2026-10-15T10:00:00.000Z') + index * 1000).toISOString(),
+    }))
+    db.rows.agent_runtime_state.push({
+        user_id: A, agent_id: 'star', last_user_message_at: null,
+        last_wake_at: '2026-10-15T05:00:00.000Z',
+        last_cognition_at: '2026-10-15T05:00:00.000Z',
+        absence_started_at: null, absence_checkpoint: 0, next_review_at: null,
+        metadata: {}, version: 0,
+    })
+    let reviews = 0
+    let finalModels = 0
+    let failNext = false
+    const callModel = async ({ input }) => {
+        if (typeof input === 'string' && input.includes('回顾片段')) {
+            if (failNext) { failNext = false; throw Error('upstream HTTP 500') }
+            reviews++
+            return { output_text: JSON.stringify({ observations: [`chunk ${reviews}`] }) }
+        }
+        finalModels++
+        return model({ type: 'none' }, '这次回顾后保存的想法')
+    }
+    const first = await run(db, callModel)
+    assert.equal(first.outcome, 'context_review_partial')
+    const state = db.rows.agent_runtime_state[0]
+    const checkpoint = state.metadata.cognition_context_v2.sessions['2'].reviewedThrough
+    assert.ok(checkpoint)
+    failNext = true
+    await assert.rejects(run(db, callModel), /upstream HTTP 500/)
+    assert.equal(state.metadata.cognition_context_resume.status, 'pending')
+    const leaseUntil = state.metadata.cognition_context_resume.leaseUntil
+    assert.ok(Date.parse(leaseUntil) > Date.parse(NOW))
+
+    const newMessageAt = '2026-10-15T12:01:00.000Z'
+    db.rows.messages.push({ id: 1000, user_id: A, session_id: 2,
+        role: 'user', visible: true, channel: 'text',
+        content: '我又来聊天了', created_at: newMessageAt })
+    await recordUserMessage({ supabase: db, userId: A, messageAt: newMessageAt })
+    assert.equal(state.metadata.cognition_context_resume.status, 'pending')
+    assert.deepEqual(state.metadata.cognition_context_v2.sessions['2'].reviewedThrough, checkpoint)
+
+    const beforeLease = await run(db, callModel, '2026-10-15T12:02:00.000Z')
+    assert.equal(beforeLease.reason, 'wake_gate_skipped')
+    assert.equal(finalModels, 0)
+
+    let completed = null
+    for (let i = 0; i < 12; i++) {
+        completed = await run(db, callModel, '2026-10-15T12:04:00.000Z')
+        if (completed.executed) break
+        assert.equal(completed.reason, 'context_review_partial')
+    }
+    assert.ok(completed.executed)
+    assert.equal(finalModels, 1)
+    assert.equal(state.metadata.cognition_context_resume, undefined)
+    assert.equal(db.rows.agent_thoughts.length, 1)
+    assert.equal(state.last_user_message_at, newMessageAt)
+})
+
+test('auto-resume: different latest session completes old review without stale Thought or Diary', async () => {
+    const db = fakeDb()
+    db.rows.messages = Array.from({ length: 82 }, (_, index) => ({
+        id: index + 1, user_id: A, session_id: 2,
+        role: index % 2 === 0 ? 'user' : 'assistant', visible: true,
+        channel: 'text', content: `old message ${index} ` + 'x'.repeat(1700),
+        created_at: new Date(Date.parse('2026-10-15T10:00:00.000Z') + index * 1000).toISOString(),
+    }))
+    db.rows.agent_runtime_state.push({
+        user_id: A, agent_id: 'star', last_user_message_at: null,
+        last_wake_at: '2026-10-15T05:00:00.000Z',
+        last_cognition_at: '2026-10-15T05:00:00.000Z',
+        absence_started_at: null, absence_checkpoint: 0, next_review_at: null,
+        metadata: {}, version: 0,
+    })
+    let reviewCalls = 0
+    let finalCalls = 0
+    const callModel = async ({ input }) => {
+        if (typeof input === 'string' && input.includes('回顾片段')) {
+            reviewCalls++
+            return { output_text: JSON.stringify({ observations: [`older ${reviewCalls}`] }) }
+        }
+        finalCalls++
+        throw Error('stale model decision forbidden')
+    }
+    const first = await run(db, callModel)
+    assert.equal(first.reason, 'context_review_partial')
+    db.rows.messages.push({ id: 1000, user_id: A, session_id: 3,
+        role: 'user', visible: true, channel: 'text',
+        content: '新的会话', created_at: '2026-10-15T11:59:00.000Z' })
+    await recordUserMessage({ supabase: db, userId: A,
+        messageAt: '2026-10-15T11:59:00.000Z' })
+    let completed = null
+    for (let i = 0; i < 12; i++) {
+        completed = await run(db, callModel)
+        if (completed.reason === 'context_review_completed') break
+        assert.equal(completed.reason, 'context_review_partial')
+    }
+    assert.equal(completed.reason, 'context_review_completed')
+    assert.equal(completed.executed, false)
+    assert.equal(finalCalls, 0)
+    assert.equal(db.rows.agent_thoughts.length, 0)
+    assert.equal(db.rows.agent_runtime_state[0].metadata.cognition_context_resume, undefined)
+    assert.equal(db.rows.agent_runtime_state[0].last_cognition_at,
+        '2026-10-15T05:00:00.000Z')
+    assert.equal(db.rows.agent_runtime_state[0].metadata.cognition_context_v2.sessions['2'].reviewedMessageCount > 0, true)
 })

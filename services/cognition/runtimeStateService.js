@@ -227,11 +227,12 @@ async function recordUserMessage({
                 absence_started_at: null,
                 absence_checkpoint: 0,
             }
-            if (state.metadata && Object.hasOwn(state.metadata, 'cognition_context_resume')) {
-                const metadata = { ...state.metadata }
-                delete metadata.cognition_context_resume
-                patch.metadata = metadata
-            }
+            // New user activity cancels the old *absence episode*, not an
+            // unfinished, checkpointed Context Review. Keep its independent
+            // resume marker (and lease) so a failed review can recover on a
+            // later heartbeat, even if the user chats in the meantime.
+            // The Cognition runner handles a change of conversation session
+            // before it is allowed to produce a new Thought/Thread/Diary.
             return await saveRuntimeStatePatch({
                 supabase,
                 ...identity,
