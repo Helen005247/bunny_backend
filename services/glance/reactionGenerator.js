@@ -1,3 +1,5 @@
+const { getModel } = require('../modelConfig')
+
 async function generateReaction({
     reactionInput,
     callModelWithRetry,
@@ -5,7 +7,7 @@ async function generateReaction({
     const response =
         await callModelWithRetry(
             {
-                model: 'gpt-5.6-sol',
+                model: getModel('GLANCE_REACTION_MODEL'),
                 input: reactionInput,
             },
             2

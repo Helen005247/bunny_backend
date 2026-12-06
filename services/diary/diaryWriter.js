@@ -3,7 +3,7 @@
 // Two-step generation: every selected original message is shown (possibly
 // in smaller complete segments) to the reviewer before a diary is drafted.
 // A successful generation is not proof that the model 'felt' anything.
-const MODEL = 'gpt-5.6-sol'
+const { getModel } = require('../modelConfig')
 const PART_CHARS = 1800
 const CHUNK_CHARS = 9400
 const MAX_CHUNKS = 140
@@ -240,7 +240,7 @@ async function modelText(callModel, input, {
     for (let attempt = 0; attempt < 2; attempt += 1) {
         const start = nowMs()
         try {
-            response = await callModel({ model: MODEL, input })
+            response = await callModel({ model: getModel('DIARY_MODEL'), input })
             break
         } catch (error) {
             if (error?.code === 'review_budget_exhausted') throw error
@@ -285,7 +285,7 @@ async function modelText(callModel, input, {
         'Do not invent, omit, or change source facts. Required form: ' + shapeHint
     let repaired
     try {
-        repaired = await callModel({ model: MODEL, input: repairInput,
+        repaired = await callModel({ model: getModel('DIARY_MODEL'), input: repairInput,
             text: { format: { type: 'json_object' } } })
     } catch (error) {
         if (error?.code === 'review_budget_exhausted') throw error
@@ -296,7 +296,7 @@ async function modelText(callModel, input, {
         }
         // Retry without the optional provider-specific format parameter once.
         try {
-            repaired = await callModel({ model: MODEL, input: repairInput })
+            repaired = await callModel({ model: getModel('DIARY_MODEL'), input: repairInput })
         } catch (fallbackError) {
             if (fallbackError?.code === 'review_budget_exhausted') throw fallbackError
             logModelRequestFailure(fallbackError, { phase: 'fallback_without_format', shape, inputChars: repairInput.length, context: diagnosticContext })

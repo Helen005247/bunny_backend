@@ -2,6 +2,7 @@ const express = require('express')
 require('dotenv').config()
 
 const app = require('./app')
+const { getModel, getChatModel, getModelConfig } = require('./services/modelConfig')
 const OpenAI = require('openai')
 const { createClient } = require('@supabase/supabase-js')
 const webpush = require('web-push')
@@ -6852,7 +6853,7 @@ ${formatPrivateGameSearchResults(
         await callModelWithRetry({
 
             model:
-                'gpt-5.6-sol',
+                getModel('GAME_MODEL'),
 
             input,
 
@@ -7641,7 +7642,7 @@ ${facts}
             await callModelWithRetry({
 
                 model:
-                    'gpt-5.6-sol',
+                    getModel('GAME_MODEL'),
 
                 input,
 
@@ -8694,7 +8695,7 @@ ${memoryCandidateText}
         await callModelWithRetry({
 
             model:
-                'gpt-5.6-sol',
+                getModel('MEMORY_MODEL'),
 
             input:
                 compressionInput,
@@ -9577,7 +9578,7 @@ YYYY-MM-DDTHH:mm:ss
         await callModelWithRetry({
 
             model:
-                'gpt-5.6-sol',
+                getModel('REMINDER_MODEL'),
 
             input:
                 parserInput,
@@ -11010,7 +11011,7 @@ async function generateAndSaveProactiveMessage(
         await callModelWithRetry({
 
             model:
-                'gpt-5.6-sol',
+                getModel('PROACTIVE_MODEL'),
 
             input:
                 proactiveInput,
@@ -11245,7 +11246,7 @@ ${recentText || '无'}
     const response =
         await callModelWithRetry({
             model:
-                'gpt-5.6-sol',
+                getModel('REMINDER_MODEL'),
 
             input:
                 reminderInput,
@@ -20168,7 +20169,7 @@ app.post(
                                 .create(
                                     {
                                         model:
-                                            'gpt-5.6-sol',
+                                            getChatModel(messageChannel),
 
                                         input:
                                             modelInput,
@@ -20296,7 +20297,7 @@ app.post(
                                 await callModelWithRetry({
 
                                     model:
-                                        'gpt-5.6-sol',
+                                        getChatModel(messageChannel),
 
                                     input:
                                         modelInput,
@@ -20653,7 +20654,7 @@ app.post(
                 await callModelWithRetry({
 
                     model:
-                        'gpt-5.6-sol',
+                        getChatModel(messageChannel),
 
                     input:
                         modelInput,
@@ -22146,6 +22147,8 @@ app.listen(
         console.log(
             `Server is running on port ${PORT}`
         )
+        // Effective configuration only; never log prompts or credentials.
+        console.log('[model-config] ' + JSON.stringify(getModelConfig()))
 
     }
 )

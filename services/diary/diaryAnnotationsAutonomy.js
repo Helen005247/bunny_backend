@@ -7,7 +7,7 @@ const { parseJsonResponse } = require('./diaryWriter')
 const { localDateAt, validTimeZone } = require('./diaryWindows')
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const MODEL = 'gpt-5.6-sol'  // Existing diary model route.
+const { getModel } = require('../modelConfig')
 const DAYS_BETWEEN_NOTES = 14
 function rows(result) {
     if (result?.error || !Array.isArray(result?.data)) throw Error('diary_annotation_read_unavailable')
@@ -84,7 +84,7 @@ async function reviewStarDiaryAnnotations({ supabase, userId, agentId='star',
 
     let decision={action:'skip',target:null,text:null}
     if (available.length) {
-        const reply=await callModel({model:MODEL,input:annotationPrompt(available,settings)})
+        const reply=await callModel({model:getModel('DIARY_MODEL'),input:annotationPrompt(available,settings)})
         decision=selectDecision(parseJsonResponse(reply),available)
     }
     // SQL atomically logs one outcome per local day and checks the user's

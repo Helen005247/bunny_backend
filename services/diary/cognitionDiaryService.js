@@ -5,7 +5,7 @@
 const crypto = require('node:crypto')
 const { parseDiaryIntent } = require('../cognition/diaryIntentDecision')
 
-const MODEL = 'gpt-5.6-sol'
+const { getModel } = require('../modelConfig')
 const MAX_PROMPT_CHARS = 10500
 
 function unwrapRpc(response, label) {
@@ -117,7 +117,7 @@ async function drainOneCognitionDiaryJob({supabase,userId,agentId='star',callMod
         const settings = typeof getSettings === 'function'
             ? await getSettings(userId) : null
         phase='model'
-        const response = await callModel({model:MODEL,input:buildDiaryDraftPrompt({
+        const response = await callModel({model:getModel('DIARY_MODEL'),input:buildDiaryDraftPrompt({
             job:claim,settings,recentDiaries:history.data,
         })})
         phase='parse'

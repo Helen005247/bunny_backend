@@ -10,7 +10,7 @@ const { getRecentThoughts } = require('./thoughtService')
 const { listThoughtThreads, createThoughtThread } = require('./thoughtThreadService')
 const { parseThreadAction, preflightThreadAction } = require('./thoughtThreadCognition')
 
-const MODEL = 'gpt-5.6-sol'
+const { getModel } = require('../modelConfig')
 const STATE_KEY = 'thread_discovery_p0'
 const MIN_DELAY_MS = 24 * 60 * 60 * 1000
 const MAX_ACTIVE = 12
@@ -188,7 +188,7 @@ async function evaluateOpportunity({
         }
         const input = buildDiscoveryPrompt({ now, thoughts, known: context.known })
         if (input.length > 40000) return { status: 'discovery_input_too_large', attempted: false, mode }
-        const response = await callModel({ model: MODEL, input })
+        const response = await callModel({ model: getModel('THREAD_MODEL'), input })
         const result = parseDiscoveryOutput(response?.output_text, thoughts, context.known, now)
         return {
             status: result.decision === 'create' ? 'candidate' : 'none',

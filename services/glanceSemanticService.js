@@ -1,8 +1,6 @@
 'use strict'
 
-const DEFAULT_MODEL =
-    process.env.GLANCE_SEMANTIC_MODEL ||
-    'gpt-5.6-sol'
+const { getModel } = require('./modelConfig')
 
 const MAX_SAMPLE_CHARS = 5500
 const MAX_ANALYSES = 24
@@ -246,7 +244,7 @@ function normalizeAnalysis(
                 .toISOString(),
 
         model:
-            DEFAULT_MODEL,
+            getModel('GLANCE_SEMANTIC_MODEL'),
 
         analysis_stage:
             analysisStage,
@@ -744,7 +742,7 @@ function createGlanceSemanticService({
                         await callModel(
                             {
                                 model:
-                                    DEFAULT_MODEL,
+                                    getModel('GLANCE_SEMANTIC_MODEL'),
 
                                 input:
                                     buildInput({

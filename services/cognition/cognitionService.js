@@ -33,7 +33,7 @@ const {
     readCognitionConversation, RECENT_MESSAGE_CHARS, RECENT_MESSAGE_LIMIT,
 } = require('./conversationContextV2')
 
-const MODEL = 'gpt-5.6-sol'
+const { getModel } = require('../modelConfig')
 
 function clip(value, maxLength) {
     if (typeof value !== 'string') return ''
@@ -511,7 +511,7 @@ async function runCognitionTick({
 
         phase = 'context_review'
         const contextReview = await prepareConversationReview({
-            conversation, callModel, model: MODEL, now: nowDate,
+            conversation, callModel, model: getModel('COGNITION_MODEL'), now: nowDate,
             persistMetadata: async (metadata, { status } = {}) => {
                 // The pending marker and successful chunk cursor share one
                 // versioned write. No marker is published for failed chunks.
@@ -669,7 +669,7 @@ async function runCognitionTick({
 
         phase = 'model_call'
         const response = await callModel({
-            model: MODEL,
+            model: getModel('COGNITION_MODEL'),
             input: buildCognitionInput({
                 now: nowDate, state: wake.state, wakeReasons: wake.reasons,
                 messages, settings, memory, milestones,

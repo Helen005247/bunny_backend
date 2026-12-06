@@ -8,7 +8,7 @@
 const { parseJsonResponse } = require('./diaryWriter')
 const { localDateAt, validTimeZone } = require('./diaryWindows')
 
-const MODEL = 'gpt-5.6-sol' // Match the existing diary writer's model routing.
+const { getModel } = require('../modelConfig')
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const MAX_CHOICES = 8
 
@@ -90,7 +90,7 @@ async function reviewStarDiaryPrivacy({ supabase, userId, agentId = 'star', call
             ['shared', 'locked'].includes(row.visibility))
     if (candidates.length === 0) return { status: 'no_diary' }
 
-    const response = await callModel({ model: MODEL, input: privacyPrompt(candidates) })
+    const response = await callModel({ model: getModel('DIARY_MODEL'), input: privacyPrompt(candidates) })
     // Deliberately do not run modelText's multi-call repair: extra model calls
     // on a background tick are costly. Invalid/missing JSON makes NO changes.
     const parsed = parseJsonResponse(response)
