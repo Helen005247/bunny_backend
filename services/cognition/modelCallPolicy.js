@@ -27,7 +27,9 @@ function createCognitionModelCaller({ callModelWithRetry,
         throw new TypeError('Cognition requires the existing model caller')
     }
     const timeout = cognitionModelTimeoutMs(timeoutMs)
-    return (request) => callModelWithRetry(request, MAX_ATTEMPTS, { timeout })
+    return (request, options) => options?.diaryFollowup === true
+        ? callModelWithRetry(request, 1, { timeout: 25000 })
+        : callModelWithRetry(request, MAX_ATTEMPTS, { timeout })
 }
 
 module.exports = {

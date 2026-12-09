@@ -14,6 +14,7 @@ const {
 const { getRecentThoughts, createThought } = require('./thoughtService')
 const crypto = require('node:crypto')
 const { parseDiaryIntent } = require('./diaryIntentDecision')
+const { offerRead, reviewSharedDiaryIfRequested } = require('./cognitionDiaryRead')
 const { enqueueCognitionDiaryIntent } = require('../diary/cognitionDiaryService')
 const { processWakeGate, CONTEXT_RESUME_KEY } = require('./wakeGate')
 const { getCognitionCooldownMinutes } = require('./cooldownPolicy')
@@ -668,19 +669,24 @@ async function runCognitionTick({
         })
 
         phase = 'model_call'
-        const response = await callModel({
-            model: getModel('COGNITION_MODEL'),
-            input: buildCognitionInput({
+        const basePrompt = buildCognitionInput({
                 now: nowDate, state: wake.state, wakeReasons: wake.reasons,
                 messages, settings, memory, milestones,
                 previousCheckpoint: previousState.absence_checkpoint ?? 0,
                 recentThoughts: relevantPreviousThoughts,
                 threadContext, conversationReviewSummary,
                 characterLore, storyLore,
-            }),
-        })
+            })
+        const model = getModel('COGNITION_MODEL')
+        const offeredPrompt = identity.agentId==='star' ? offerRead(basePrompt) : basePrompt
+        const response = await callModel({model,input:offeredPrompt})
         phase = 'model_parse'
-        const outcome = parseCognitionOutput(response?.output_text, nowDate)
+        const diaryRead = await reviewSharedDiaryIfRequested({
+            supabase, ...identity, basePrompt, offeredPrompt, response, callModel, model,
+            parseOutput:parseCognitionOutput, now:nowDate, startedAt:cognitionTickStartedAt,
+        })
+        const outcome = diaryRead.outcome
+        console.info(`[cognition-diary-read] status=${diaryRead.status}`)
         const diaryIntentDecision = outcome.diaryIntentInvalid ? 'invalid' :
             !outcome.diaryIntentProvided ? 'omitted' : outcome.diaryIntent.action
         let invalidThreadAction = outcome.threadActionInvalid

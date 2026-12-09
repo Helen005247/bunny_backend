@@ -34,6 +34,9 @@ function createFakeSupabase(messages = []) {
         select() { return this }
         eq(k, v) { this.conditions.push(x => x[k] === v); return this }
         gt(k, v) { this.conditions.push(x => x[k] > v); return this }
+        gte(k,v) { this.conditions.push(x=>x[k]>=v); return this }
+        lt(k,v) { this.conditions.push(x=>x[k]<v); return this }
+        abortSignal() { return this }
         in(k, vals) { this.conditions.push(x => vals.includes(x[k])); return this }
         order(k, {ascending = true} = {}) { this.orders.push({k, ascending}); return this }
         limit(n) { this.max = n; return this }
@@ -574,4 +577,52 @@ test('A1+A2 real independent diary intent enters durable job without forced Thou
     assert.match(jobs[0].p_source_hash,/^[a-f0-9]{64}$/)
     assert.equal(db.data.agent_thoughts.length,0)
     // A real Diary is written by the separate worker, not prematurely claimed here.
+})
+
+test('B1 real tick: selected Shared diary informs the only persisted decision', async () => {
+    const db=createFakeSupabase(baseMessages())
+    db.data.user_diary=[
+        {id:'a',user_id:USER_A,diary_date:'2026-10-09',visibility:'shared',
+            title:'共享日记',body:'散步时看到晚霞。',created_at:'2026-10-09T08:00:00Z'},
+        {id:'b',user_id:USER_A,diary_date:'2026-10-09',visibility:'locked',
+            title:'LOCKED_TITLE',body:'LOCKED_BODY',created_at:'2026-10-09T08:00:00Z'},
+        {id:'c',user_id:USER_B,diary_date:'2026-10-09',visibility:'shared',
+            title:'OTHER_USER',body:'OTHER_BODY',created_at:'2026-10-09T08:00:00Z'}
+    ]
+    let calls=0
+    const result=await runCognitionTick({...opts(db,async ({input})=>{
+        calls++
+        const common={should_store:true,thread_action:{type:'none'},diary_intent:{action:'none'}}
+        if(calls===1){
+            assert.match(input,/diary_read/)
+            return {output_text:JSON.stringify({...common,thought:'初始想法',
+                diary_read:{source:'user',date:'2026-10-09'}})}
+        }
+        assert.match(input,/散步时看到晚霞/)
+        assert.doesNotMatch(input,/LOCKED_TITLE|LOCKED_BODY|OTHER_USER|OTHER_BODY/)
+        return {output_text:JSON.stringify({...common,thought:'阅读后的想法'})}
+    }),triggerType:'heartbeat'})
+    assert.equal(calls,2)
+    assert.equal(result.executed,true)
+    assert.equal(db.data.agent_thoughts.length,1)
+    assert.equal(db.data.agent_thoughts[0].content,'阅读后的想法')
+})
+
+test('B1 real tick: new conversation during optional reading cancels stale writes',async()=>{
+    const db=createFakeSupabase(baseMessages())
+    db.data.user_diary=[{id:'a',user_id:USER_A,diary_date:'2026-10-09',visibility:'shared',
+        title:'共享日记',body:'散步时看到晚霞。',created_at:'2026-10-09T08:00:00Z'}]
+    let calls=0
+    const result=await runCognitionTick({...opts(db,async()=>{
+        calls++
+        if(calls===2)db.data.messages.push({id:3,user_id:USER_A,session_id:8,
+            role:'user',visible:true,content:'回来啦',created_at:'2026-10-10T12:01:00Z'})
+        return {output_text:JSON.stringify({
+            should_store:true,thought:'想法',thread_action:{type:'none'},diary_intent:{action:'none'},
+            diary_read:calls===1?{source:'user',date:'2026-10-09'}:null})}
+    }),triggerType:'heartbeat'})
+    assert.equal(calls,2)
+    assert.equal(result.executed,false)
+    assert.equal(result.reason,'new_user_message_during_tick')
+    assert.equal(db.data.agent_thoughts.length,0)
 })
