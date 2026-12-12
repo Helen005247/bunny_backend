@@ -62,10 +62,10 @@ test('parsed writer schema has no client IDs or raw source message fabrication',
 
 test('A1 invites ordinary private expression, preserves both choices and does not prefill none',()=>{
     const prompt=buildCognitionInput(promptInput)
-    assert.match(prompt,/感受、疑问、回忆、联想、琐事及同主题的新表达都可写/)
+    assert.match(prompt,/感受、疑问、回忆、联想、琐事皆可/)
     assert.match(prompt,/不必重大或升华/)
-    assert.match(prompt,/存或不存 Thought 都可写日记/)
-    assert.match(prompt,/同主题的新表达都可写/)
+    assert.match(prompt,/存或不存 Thought 均可写/)
+    assert.match(prompt,/也不刻意避开/)
     assert.match(prompt,/不想写选 none/)
     const example=prompt.split('示例另填 diary_intent。')[1].split('thought_reason 只能选')[0]
     assert.doesNotMatch(example, /"diary_intent"\s*:/)
@@ -73,4 +73,32 @@ test('A1 invites ordinary private expression, preserves both choices and does no
     assert.match(prompt,/"action":"write","topic":"主题","focus":"想写的内容","visibility":"shared"/)
     assert.match(prompt,/"action":"none"/)
     assert.match(prompt,/不得编造事件或泄露私密内容/)
+})
+
+test('D1 diary selects directly from shared cognition material, without forced topic difference',()=>{
+    const prompt=buildCognitionInput(promptInput)
+    assert.match(prompt,/从全部素材选题/)
+    assert.match(prompt,/不默认沿用其主题，也不刻意避开/)
+    assert.match(prompt,/存或不存 Thought 均可写/)
+    assert.match(prompt,/不必重大或升华/)
+    assert.match(prompt,/不想写选 none/)
+})
+
+test('D1 parser preserves same-topic and different-topic writing, Thought-only and no records',()=>{
+    const thought='想起路上的猫'
+    for (const topic of ['路上的猫','过去的共同回忆']) {
+        for (const visibility of ['shared','locked']) {
+            const intent={action:'write',topic,focus:'想记下自己的感受',visibility}
+            const result=parseCognitionOutput(JSON.stringify({...payload,
+                should_store:true,thought,diary_intent:intent}),now)
+            assert.equal(result.shouldStore,true)
+            assert.deepEqual(result.diaryIntent,intent)
+        }
+    }
+    for (const should_store of [true,false]) {
+        const result=parseCognitionOutput(JSON.stringify({...payload,should_store,
+            thought:should_store?thought:'',diary_intent:{action:'none'}}),now)
+        assert.equal(result.shouldStore,should_store)
+        assert.equal(result.diaryIntent.action,'none')
+    }
 })
