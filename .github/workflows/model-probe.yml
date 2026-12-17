@@ -1,0 +1,42 @@
+name: Hermit Model Probe
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Exact model ID
+        required: true
+        type: string
+      effort:
+        description: Optional reasoning effort (blank = omit)
+        required: false
+        type: choice
+        options:
+          - ''
+          - none
+          - minimal
+          - low
+          - medium
+          - high
+          - xhigh
+permissions:
+  contents: read
+concurrency:
+  group: hermit-manual-model-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Send one synthetic request
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          PROBE_MODEL: ${{ inputs.model }}
+          PROBE_EFFORT: ${{ inputs.effort }}
+        run: node scripts/model-probe.js "$PROBE_MODEL" "$PROBE_EFFORT"

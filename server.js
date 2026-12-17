@@ -4,6 +4,7 @@ require('dotenv').config()
 const app = require('./app')
 const { getModel, getChatModel, getModelConfig } = require('./services/modelConfig')
 const OpenAI = require('openai')
+const { beginChatDiagnostics, logAttempt } = require('./services/modelDiagnostics')
 const { createClient } = require('@supabase/supabase-js')
 const webpush = require('web-push')
 const crypto = require('crypto')
@@ -921,7 +922,8 @@ function stripHermitIntegrityMarkers(
 async function callModelWithRetry(
     request,
     maxAttempts = 2,
-    requestOptions = undefined
+    requestOptions = undefined,
+    diagnostics = null
 ) {
 
     let lastError =
@@ -948,6 +950,7 @@ async function callModelWithRetry(
         const attemptStartedAt =
             Date.now()
 
+        let diagnosticResponse = null
         try {
 
             const response =
@@ -957,6 +960,8 @@ async function callModelWithRetry(
                         guardedRequest,
                         requestOptions
                     )
+
+            diagnosticResponse = response
 
             const outputText =
                 typeof response
@@ -1018,6 +1023,8 @@ async function callModelWithRetry(
             }
 
 
+            logAttempt(diagnostics, guardedRequest, response, null, attempt, elapsedMs)
+
             return {
                 ...response,
 
@@ -1035,6 +1042,8 @@ async function callModelWithRetry(
                 Date.now() -
                 attemptStartedAt
 
+
+            logAttempt(diagnostics, guardedRequest, diagnosticResponse, error, attempt, elapsedMs)
 
             // ------------------------------------------
             // 超时后不再从头等第二遍。
@@ -20650,6 +20659,18 @@ app.post(
             }
 
 
+            let chatDiagnostics = null
+            if (messageChannel !== 'voice') {
+                try {
+                    chatDiagnostics = beginChatDiagnostics({
+                        settings, memorySummary, history,
+                        characterLore: characterLore.context,
+                        storyLore: storyLore.context,
+                        cleanMessage, modelInput, sections: modelInputSections,
+                    })
+                } catch (_) { /* never interrupt normal chat */ }
+            }
+
             const response =
                 await callModelWithRetry({
 
@@ -20659,7 +20680,7 @@ app.post(
                     input:
                         modelInput,
 
-                })
+                }, 2, undefined, chatDiagnostics)
 
             const rawReply =
                 typeof response
