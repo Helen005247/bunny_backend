@@ -1,0 +1,23 @@
+name: Hermit Model Discovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hermit-manual-model-probe
+  cancel-in-progress: false
+jobs:
+  discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: List available model IDs
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+        run: node scripts/model-discovery.js
