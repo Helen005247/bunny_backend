@@ -203,4 +203,4 @@ function createModelTrialService({ resolveIdentity, loadBase, buildContext, call
     }
     return {config,start,list,get,discard,chat,abandon}
 }
-module.exports={createModelTrialService,createTrialReadOnlyDb,trialError}
+module.exports={createModelTrialService,createTrialReadOnlyDb,trialError,allowedModels}

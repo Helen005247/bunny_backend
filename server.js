@@ -2,10 +2,12 @@ const express = require('express')
 require('dotenv').config()
 
 const app = require('./app')
-const { getModel, getChatModel, getModelConfig } = require('./services/modelConfig')
+const { getModel, getModelConfig } = require('./services/modelConfig')
 const OpenAI = require('openai')
 const { beginChatDiagnostics, logAttempt } = require('./services/modelDiagnostics')
 const createModelTrialRouter = require('./routes/modelTrial')
+const createFormalChatModelRouter = require('./routes/formalChatModel')
+const { createFormalChatModelService } = require('./services/formalChatModel')
 const { createModelTrialService, createTrialReadOnlyDb, trialError } = require('./services/modelTrial')
 const { createClient } = require('@supabase/supabase-js')
 const webpush = require('web-push')
@@ -609,6 +611,9 @@ const modelTrialService = createModelTrialService({
     },
 })
 app.use('/api/model-trial', createModelTrialRouter({service:modelTrialService, requireAuth}))
+const formalChatModelService = createFormalChatModelService({ db: supabase, resolveIdentity: resolveAgentIdentity })
+app.use('/api/formal-chat-model', createFormalChatModelRouter({ service: formalChatModelService, requireAuth }))
+
 
 app.use('/api/diary', requireAuth, createUserDiaryRouter({ supabase }))
 
@@ -18216,6 +18221,23 @@ app.post(
                     })
             }
 
+            // Pin the formal model before any message write. A concurrent switch
+            // affects the next request, never a retry within this request.
+            let selectedChatModel
+            try {
+                selectedChatModel = await formalChatModelService.forChat(req.userId, messageChannel)
+            } catch (error) {
+                const blocked = error?.code === 'FORMAL_MODEL_NOT_ALLOWED'
+                return res.status(blocked ? 409 : 503).json({
+                    ok: false,
+                    code: blocked ? 'FORMAL_MODEL_NOT_ALLOWED' : 'FORMAL_MODEL_STORAGE_UNAVAILABLE',
+                    error: blocked ? '正式模型已不在允许列表，请在设置中恢复原正式模型。' :
+                        '暂时无法读取正式模型设置，请稍后重试或在设置中检查。',
+                    message_saved: false,
+                    retryable: true,
+                })
+            }
+
             const hasRetryUserMessageId =
                 retry_user_message_id !==
                 undefined &&
@@ -20241,7 +20263,7 @@ app.post(
                                 .create(
                                     {
                                         model:
-                                            getChatModel(messageChannel),
+                                            selectedChatModel,
 
                                         input:
                                             modelInput,
@@ -20369,7 +20391,7 @@ app.post(
                                 await callModelWithRetry({
 
                                     model:
-                                        getChatModel(messageChannel),
+                                        selectedChatModel,
 
                                     input:
                                         modelInput,
@@ -20738,12 +20760,13 @@ app.post(
                 await callModelWithRetry({
 
                     model:
-                        getChatModel(messageChannel),
+                        selectedChatModel,
 
                     input:
                         modelInput,
 
                 }, 2, undefined, chatDiagnostics)
+            formalChatModelService.reportResponse(req.userId, messageChannel, selectedChatModel, response)
 
             const rawReply =
                 typeof response
