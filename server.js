@@ -600,9 +600,9 @@ const modelTrialService = createModelTrialService({
             chatImage:null, reminderResult:null,
         })
     },
-    async callModel(request) {
+    async callModel(request, {signal} = {}) {
         // Same configured Responses client, no retry and no raw upstream error logging.
-        const response = await client.responses.create(request)
+        const response = await client.responses.create(request, {signal})
         return {...response, output_text:stripHermitIntegrityMarkers(
             typeof response?.output_text === 'string' ? response.output_text.trim() : ''
         )}

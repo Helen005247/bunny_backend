@@ -1,5 +1,6 @@
 'use strict'
 const { randomUUID } = require('node:crypto')
+const { traceId, logTrial } = require('./modelTrialTrace')
 const { safeId, requestSummary, responseSummary } = require('./modelDiagnostics')
 
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh']
@@ -33,10 +34,28 @@ function allowedModels(env = process.env) {
     return [...new Set(String(env.MODEL_TRIAL_MODELS || '').split(',').map(x=>x.trim()).filter(x=>safeId(x)))]
 }
 function createModelTrialService({ resolveIdentity, loadBase, buildContext, callModel,
-    env = process.env, now = Date.now, ttlMs = 2 * 60 * 60 * 1000 } = {}) {
+    env = process.env, now = Date.now, ttlMs = 2 * 60 * 60 * 1000,
+    contextTimeoutMs = 45_000, modelTimeoutMs = 125_000, logger = console.info } = {}) {
     const trials = new Map(), busyOwners = new Set()
     const MAX_TRIALS = 20, MAX_OWNER = 8, MAX_TURNS = 100, MAX_CHARS = 8000
     const MAX_STORED_CHARS = 1_000_000, MAX_INPUT_CHARS = 2_000_000
+    // A read-only context operation may continue in the background after its
+    // deadline, but it cannot reach the model call or commit a trial message.
+    async function bounded(work, ms, code) {
+        const controller = new AbortController()
+        let timer
+        try {
+            return await Promise.race([
+                Promise.resolve().then(() => work(controller.signal)),
+                new Promise((_,reject) => {
+                    timer = setTimeout(() => {
+                        reject(trialError(504,code))
+                        controller.abort()
+                    },ms)
+                }),
+            ])
+        } finally { clearTimeout(timer) }
+    }
     function sweep() {
         for (const [id,t] of trials) if (!t.busy && now() - t.touchedAt >= ttlMs) trials.delete(id)
     }
@@ -61,13 +80,14 @@ function createModelTrialService({ resolveIdentity, loadBase, buildContext, call
     function view(t) {
         return { id:t.id, session_id:t.sessionId, model:t.model, effort:t.effort,
             anchor:t.anchor, messages:t.messages.map(row=>({...row})),
-            busy:t.busy, expires_at:new Date(t.touchedAt+ttlMs).toISOString() }
+            busy:t.busy, request_state:t.requestState || null,
+            last_diagnostics:t.lastDiagnostics || null, expires_at:new Date(t.touchedAt+ttlMs).toISOString() }
     }
     function config(userId) {
         const {models} = authorize(userId)
         return {models, efforts:EFFORTS.slice(), ephemeral:true, ttl_ms:ttlMs}
     }
-    async function start(userId,{session_id,model,effort=''} = {}) {
+    async function start(userId,{session_id,model,effort=''} = {}, meta = {}) {
         const {models,identity} = authorize(userId)
         if (!Number.isSafeInteger(session_id) || session_id <= 0) throw trialError(400,'INVALID_SESSION')
         if (!models.includes(model)) throw trialError(400,'MODEL_NOT_ALLOWED')
@@ -78,7 +98,7 @@ function createModelTrialService({ resolveIdentity, loadBase, buildContext, call
             throw trialError(409,'TRIAL_LIMIT')
         busyOwners.add(userId)
         try {
-            const base = await loadBase({userId,sessionId:session_id,identity})
+            const base = await bounded(() => loadBase({userId,sessionId:session_id,identity}), contextTimeoutMs, 'TRIAL_CONTEXT_TIMEOUT')
             if (!base) throw trialError(404,'SESSION_NOT_FOUND')
             if (!Number.isSafeInteger(base.historyLimit) || base.historyLimit < 2 || base.historyLimit > 2000)
                 throw trialError(400,'TRIAL_HISTORY_LIMIT')
@@ -89,7 +109,7 @@ function createModelTrialService({ resolveIdentity, loadBase, buildContext, call
             if (trials.size >= MAX_TRIALS) throw trialError(409,'TRIAL_LIMIT')
             const t = {id:randomUUID(),userId,sessionId:session_id,identity,model,effort,
                 anchor:{message_id:history.at(-1)?.id??null,created_at:history.at(-1)?.created_at??null},
-                baseHistory:history,historyLimit:base.historyLimit,messages:[],busy:false,touchedAt:now()}
+                baseHistory:history,historyLimit:base.historyLimit,messages:[],busy:false,touchedAt:now(), abandoned:new Set()}
             trials.set(t.id,t)
             return view(t)
         } finally { busyOwners.delete(userId) }
@@ -105,32 +125,58 @@ function createModelTrialService({ resolveIdentity, loadBase, buildContext, call
         trials.delete(id)
         return {discarded:true}
     }
-    async function chat(userId,id,{message,request_id} = {}) {
+    // Mark an unresolved, idle request as abandoned atomically. A delayed POST
+    // carrying that ID cannot subsequently call the model; a completed pair stays.
+    function abandon(userId,id,request_id) {
+        authorize(userId); const t=find(userId,id)
+        if(typeof request_id!=='string'||!/^[a-zA-Z0-9_-]{8,100}$/.test(request_id)) throw trialError(400,'INVALID_REQUEST_ID')
+        if(t.messages.some(row=>row.role==='user'&&row.request_id===request_id))
+            return {trial:view(t),committed:true}
+        if(t.busy) throw trialError(409,'TRIAL_BUSY')
+        if(!t.abandoned.has(request_id)&&t.abandoned.size>=MAX_TURNS*2) throw trialError(409,'TRIAL_TURN_LIMIT')
+        t.abandoned.add(request_id)
+        t.touchedAt=now()
+        return {trial:view(t),committed:false}
+    }
+    async function chat(userId,id,{message,request_id} = {}, meta = {}) {
         const {models}=authorize(userId), t=find(userId,id)
         if (!models.includes(t.model)) throw trialError(400,'MODEL_NOT_ALLOWED')
         if(typeof message!=='string'||!message.trim()||message.length>MAX_CHARS) throw trialError(400,'INVALID_MESSAGE')
         if(typeof request_id!=='string'||!/^[a-zA-Z0-9_-]{8,100}$/.test(request_id)) throw trialError(400,'INVALID_REQUEST_ID')
         const clean=message.trim()
+        const trace=traceId(meta.traceId)
         // A client can recover a lost HTTP response without a second paid call.
         const existing=t.messages.findIndex(row=>row.role==='user'&&row.request_id===request_id)
         if(existing>=0){
             if(t.messages[existing].content!==clean) throw trialError(409,'REQUEST_ID_CONFLICT')
-            return {trial:view(t),user_message:{...t.messages[existing]},assistant_message:{...t.messages[existing+1]},recovered:true}
+            logTrial(trace,'recovered',{model:safeId(t.model)},logger)
+            return {trial:view(t),user_message:{...t.messages[existing]},assistant_message:{...t.messages[existing+1]},recovered:true,
+                ...(t.lastDiagnostics?.request_id===request_id?{diagnostics:t.lastDiagnostics.diagnostics}:{})}
         }
+        if(t.abandoned.has(request_id)) throw trialError(409,'REQUEST_ABANDONED')
         if(t.busy||busyOwners.has(userId)) throw trialError(409,'TRIAL_BUSY')
         if(t.messages.length>=MAX_TURNS*2) throw trialError(409,'TRIAL_TURN_LIMIT')
         t.busy=true; busyOwners.add(userId)
+        const startedOverall=now()
+        let phase='context'
+        const state=(status,code=null)=>{t.requestState={request_id,trace_id:trace,status,phase,code,elapsed_ms:Math.max(0,now()-startedOverall)}}
+        state('running')
+        logTrial(trace,'context_start',{model:safeId(t.model)},logger)
         try {
             const row={id:randomUUID(),role:'user',content:clean,created_at:new Date(now()).toISOString(),request_id}
             const history=[...t.baseHistory,...t.messages,row].slice(-t.historyLimit)
-            const context=await buildContext({userId,sessionId:t.sessionId,identity:t.identity,history,userMessage:row})
+            const context=await bounded(() => buildContext({userId,sessionId:t.sessionId,identity:t.identity,history,userMessage:row}), contextTimeoutMs, 'TRIAL_CONTEXT_TIMEOUT')
             if(typeof context.modelInput!=='string'||!context.modelInput||context.modelInput.length>MAX_INPUT_CHARS)
                 throw trialError(400,'TRIAL_CONTEXT_TOO_LARGE')
             const request={model:t.model,input:context.modelInput}
             if(t.effort) request.reasoning={effort:t.effort}
             const started=now()
+            phase='model'; state('running')
+            logTrial(trace,'model_start',{request:requestSummary(request),context_ms:Math.max(0,started-startedOverall)},logger)
             let response
-            try { response=await callModel(request) } catch(error) {
+            try { response=await bounded(signal => callModel(request,{signal}), modelTimeoutMs, 'MODEL_TIMEOUT') } catch(error) {
+                if(error?.isTrialError) throw error
+                if(error?.name==='APIConnectionTimeoutError') throw trialError(504,'MODEL_TIMEOUT')
                 const status=Number(error?.status)
                 throw trialError(status===429?429:status===503?503:502,status===429?'MODEL_RATE_LIMITED':status===503?'MODEL_UNAVAILABLE':'MODEL_CALL_FAILED')
             }
@@ -140,12 +186,21 @@ function createModelTrialService({ resolveIdentity, loadBase, buildContext, call
                 throw trialError(409,'TRIAL_STORAGE_LIMIT')
             const assistant={id:randomUUID(),role:'assistant',content:reply,created_at:new Date(now()).toISOString()}
             // Commit a complete pair only after success. Never touch the formal DB.
+            const diagnostics={request:requestSummary(request),response:responseSummary(response),elapsed_ms:now()-started,trace_id:trace}
             t.messages.push(row,assistant)
+            t.lastDiagnostics={request_id,diagnostics}
+            state('completed')
+            logTrial(trace,'model_completed',{...diagnostics,total_ms:Math.max(0,now()-startedOverall)},logger)
             t.busy=false; t.touchedAt=now()
             return {trial:view(t),user_message:{...row},assistant_message:{...assistant},
-                diagnostics:{request:requestSummary(request),response:responseSummary(response),elapsed_ms:now()-started}}
+                diagnostics}
+        } catch(error) {
+            const code=error?.isTrialError?error.code:'TRIAL_INTERNAL_ERROR'
+            state('failed',code)
+            logTrial(trace,'failed',{phase,code,elapsed_ms:Math.max(0,now()-startedOverall)},logger)
+            throw error
         } finally { t.busy=false; busyOwners.delete(userId); t.touchedAt=now() }
     }
-    return {config,start,list,get,discard,chat}
+    return {config,start,list,get,discard,chat,abandon}
 }
 module.exports={createModelTrialService,createTrialReadOnlyDb,trialError}

@@ -20,7 +20,7 @@ function fixture(overrides={}){
     const base=[{id:10,role:'user',content:'正式历史',created_at:new Date(time-1000).toISOString()}]
     const env={MODEL_TRIAL_MODELS:'old,provider/new-xhigh'}
     const service=createModelTrialService({
-        env,now:()=>time,ttlMs:10000,
+        env,now:()=>time,ttlMs:10000,logger:()=>{},
         resolveIdentity:userId=>({agentId:'star',agentKey:'xingxing',userId}),
         loadBase:async({userId,sessionId})=>userId===USER&&sessionId===7?{history:base,historyLimit:4}:null,
         buildContext:async input=>{contexts.push(input);return {modelInput:input.history.map(r=>r.role+':'+r.content).join('\n')}},
@@ -203,17 +203,75 @@ test('router derives owner from auth, rejects upstream details and disables HTTP
         }
         createRouter=require('../routes/modelTrial')
     }finally{Module._load=old}
-    const auth=()=>{}, seen=[]
-    createRouter({requireAuth:auth,service:{
+    const auth=()=>{}, seen=[], logs=[]
+    createRouter({requireAuth:auth,logger:line=>logs.push(line),service:{
         start:async(owner,body)=>{seen.push(owner);return {id:'trial'}},
         chat:async()=>{throw Error('PRIVATE_PROMPT_OR_KEY')},
     }})
-    assert.equal(middleware[0],auth)
+    assert.equal(middleware[1],auth)
     const res={headers:{},statusCode:200,set(k,v){this.headers[k]=v},status(n){this.statusCode=n;return this},json(x){this.body=x;return this}}
-    middleware[1]({},res,()=>{})
+    const req={method:'POST',path:'/sessions/abc/chat',get:()=>undefined}
+    middleware[0](req,res,()=>{})
     assert.equal(res.headers['Cache-Control'],'no-store')
     await handlers['POST /sessions']({userId:USER,body:{userId:OTHER,session_id:7}},res)
     assert.deepEqual(seen,[USER])
     await handlers['POST /sessions/:id/chat']({userId:USER,params:{id:'trial'},body:{}},res)
-    assert.equal(res.statusCode,500);assert.deepEqual(res.body,{ok:false,code:'TRIAL_INTERNAL_ERROR'})
+    assert.equal(res.statusCode,500);assert.equal(res.body.ok,false);assert.equal(res.body.code,'TRIAL_INTERNAL_ERROR');assert.ok(res.body.trace_id)
+    assert.doesNotMatch(logs.join(' '),/PRIVATE_PROMPT_OR_KEY|user-a|user-b/)
+})
+
+test('context timeout unlocks owner and prevents late model invocation; successful retry is retained',async()=>{
+    let resolveLate, builds=0
+    const f=fixture({contextTimeoutMs:15,buildContext:()=>++builds===1?new Promise(r=>resolveLate=r):Promise.resolve({modelInput:'safe text'})})
+    const branch=await f.start()
+    await assert.rejects(f.send(branch.id,'hello'),{code:'TRIAL_CONTEXT_TIMEOUT'})
+    assert.equal(f.service.get(USER,branch.id).busy,false)
+    assert.equal(f.service.get(USER,branch.id).request_state.phase,'context')
+    resolveLate({modelInput:'late'})
+    await new Promise(r=>setImmediate(r))
+    assert.equal(f.calls.length,0)
+    await f.send(branch.id,'hello')
+    assert.equal(f.calls.length,1)
+    assert.equal(f.service.get(USER,branch.id).last_diagnostics.diagnostics.response.inputTokens,100)
+})
+test('model deadline aborts the trial signal and late reply never commits',async()=>{
+    let release,signal
+    const f=fixture({modelTimeoutMs:15,callModel:(_request,options)=>{signal=options.signal;return new Promise(r=>release=r)}})
+    const branch=await f.start()
+    await assert.rejects(f.send(branch.id,'private'),{code:'MODEL_TIMEOUT'})
+    assert.equal(signal.aborted,true)
+    assert.equal(f.service.get(USER,branch.id).busy,false)
+    release({output_text:'late'})
+    await new Promise(r=>setImmediate(r))
+    assert.equal(f.service.get(USER,branch.id).messages.length,0)
+})
+test('end waiting tombstones an idle request; completed pair is recovered and busy cannot be canceled',async()=>{
+    const f=fixture(), branch=await f.start()
+    assert.equal(f.service.abandon(USER,branch.id,'request_01').committed,false)
+    await assert.rejects(f.send(branch.id,'private'),{code:'REQUEST_ABANDONED'})
+    assert.equal(f.calls.length,0)
+    await f.send(branch.id,'ok','request_02')
+    assert.equal(f.service.abandon(USER,branch.id,'request_02').committed,true)
+    assert.equal(f.service.get(USER,branch.id).messages.length,2)
+    let release
+    const x=fixture({callModel:()=>new Promise(r=>release=r)}), b=await x.start()
+    const work=x.send(b.id,'busy')
+    await new Promise(r=>setImmediate(r))
+    assert.throws(()=>x.service.abandon(USER,b.id,'request_01'),{code:'TRIAL_BUSY'})
+    release({output_text:'done'});await work
+    assert.equal(x.service.abandon(USER,b.id,'request_01').committed,true)
+    assert.throws(()=>f.service.abandon(OTHER,branch.id,'request_03'),{code:'TRIAL_NOT_FOUND'})
+})
+test('last successful diagnostics survive failure; logs contain stages but never private input or errors',async()=>{
+    const lines=[];let count=0
+    const f=fixture({logger:line=>lines.push(line),callModel:async()=>{if(++count===2)throw Error('SECRET_API_KEY');return {model:'old',output_text:'PRIVATE_REPLY'}}})
+    const branch=await f.start()
+    const ok=await f.send(branch.id,'PRIVATE_USER_TEXT')
+    await assert.rejects(f.send(branch.id,'PRIVATE_SECOND','request_02'),{code:'MODEL_CALL_FAILED'})
+    const view=f.service.get(USER,branch.id)
+    assert.deepEqual(view.last_diagnostics.diagnostics,ok.diagnostics)
+    assert.equal(view.request_state.status,'failed')
+    assert.match(lines.join(' '),/context_start.*model_start.*model_completed.*failed/)
+    assert.doesNotMatch(lines.join(' '),/PRIVATE_USER_TEXT|PRIVATE_REPLY|PRIVATE_SECOND|SECRET_API_KEY/)
+    assert.equal(view.messages.length,2)
 })
