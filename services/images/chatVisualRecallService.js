@@ -95,6 +95,7 @@ function createChatVisualRecallService({
     visionConfig = getVisionConfig,
     limiter = createReinspectionLimiter(),
     now = Date.now,
+    allowReinspection = true,
 } = {}) {
     const cache = new Map()
 
@@ -119,7 +120,7 @@ function createChatVisualRecallService({
         }
         const image = candidates[0]
         const baseDetails = `图片日期：${String(image.created_at || '').slice(0, 10)}。以前保存的图片摘要：${String(image.summary || '').slice(0, 1000)}`
-        if (intent.mode === 'recall') {
+        if (intent.mode === 'recall' || !allowReinspection) {
             return { status: 'summary', imageId: image.id, context: contextualize('找到了记录，但尚未重新看原图', baseDetails) }
         }
 
