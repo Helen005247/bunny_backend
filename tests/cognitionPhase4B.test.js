@@ -19,14 +19,14 @@ test('idle default is 60, allows 5 and 60 only within 5..180',()=>{
   for(const val of ['1','4','181','abc','0','5.0','5m','-5','999'])
     assert.throws(()=>idleMinutes({COGNITION_PHASE4B_IDLE_MINUTES:val}),/INVALID_PHASE4B_IDLE/)
 })
-test('scan uses one server-only RPC; no transcript, prompt or message content',async()=>{
+test('scan recovers managed stale calls before existing server-only RPC; no content',async()=>{
  const calls=[]
  const db={rpc:async(name,input)=>{
-   calls.push([name,input]);return {data:{status:'queued',event_id:ID}}
+   calls.push([name,input]);return name==='hermit_reap_stale_calls' ? {data:{status:'ok',recovered:0}} : {data:{status:'queued',event_id:ID}}
  }}
  const r=await scanIdle({supabase:db,userId:USER,env:{COGNITION_PHASE4B_IDLE_MINUTES:'5'}})
  assert.equal(r.status,'queued')
- assert.deepEqual(calls,[['cognition_phase4b_scan_idle',{
+ assert.deepEqual(calls,[['hermit_reap_stale_calls',{p_user_id:USER}],['cognition_phase4b_scan_idle',{
    p_user_id:USER,p_agent_id:'star',p_idle_minutes:5
  }]])
 })

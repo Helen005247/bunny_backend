@@ -8,6 +8,8 @@ const { beginChatDiagnostics, logAttempt } = require('./services/modelDiagnostic
 const createModelTrialRouter = require('./routes/modelTrial')
 const createFormalChatModelRouter = require('./routes/formalChatModel')
 const { createFormalChatModelService } = require('./services/formalChatModel')
+const createCallLivenessRouter = require('./routes/callLiveness')
+const { negotiatedLiveness, touchManagedCall } = require('./services/callLiveness')
 const { createModelTrialService, createTrialReadOnlyDb, trialError } = require('./services/modelTrial')
 const { createClient } = require('@supabase/supabase-js')
 const webpush = require('web-push')
@@ -628,6 +630,8 @@ app.use('/api/images', requireAuth, createImagesRouter({
 }))
 
 app.use('/api/visual-identity', requireAuth, createVisualIdentityRouter({ supabase }))
+
+app.use('/api/calls', createCallLivenessRouter({ db: supabase, resolveIdentity: resolveAgentIdentity, requireAuth }))
 
 app.use(
     '/api/calls',
@@ -13557,7 +13561,7 @@ app.post(
                         'call_sessions'
                     )
                     .select(
-                        'id, user_id, session_id, ended_at'
+                        'id, user_id, session_id, ended_at, liveness_last_seen_at'
                     )
                     .eq(
                         'id',
@@ -13592,6 +13596,10 @@ app.post(
                         error:
                             '当前通话已经结束',
                     })
+            }
+
+            if (!await touchManagedCall({db:supabase,userId:req.userId,callId:callSessionId,call:activeCall})) {
+                return res.status(409).json({ok:false,code:'CALL_LIVENESS_ENDED',error:'当前通话已经结束，请重新开始通话'})
             }
 
             const {
@@ -15025,6 +15033,7 @@ app.post(
                 await loadVoiceAgentSettings(
                     agentKey
                 )
+            const livenessEnabled = negotiatedLiveness(agentKey, req.body)
 
             const {
                 data:
@@ -15047,6 +15056,8 @@ app.post(
 
                             agent_key:
                                 agentKey,
+
+                            ...(livenessEnabled ? { liveness_last_seen_at: new Date().toISOString() } : {}),
 
                             voice_mode:
                                 (
@@ -15077,6 +15088,7 @@ app.post(
 
                     call_session:
                         callSession,
+                    liveness_enabled: livenessEnabled,
                 })
 
         } catch (error) {
@@ -15343,7 +15355,7 @@ app.post(
                         'call_sessions'
                     )
                     .select(
-                        'id, user_id, session_id, agent_key, ended_at'
+                        'id, user_id, session_id, agent_key, ended_at, liveness_last_seen_at'
                     )
                     .eq(
                         'id',
@@ -15381,6 +15393,10 @@ app.post(
                         error:
                             '当前通话已经结束',
                     })
+            }
+
+            if (!await touchManagedCall({db:supabase,userId:req.userId,callId:callSessionId,call:activeCall})) {
+                return res.status(409).json({ok:false,code:'CALL_LIVENESS_ENDED',error:'当前通话已经结束，请重新开始通话'})
             }
 
             const [
@@ -18569,7 +18585,7 @@ app.post(
                             'call_sessions'
                         )
                         .select(
-                            'id, user_id, session_id, agent_key, ended_at'
+                            'id, user_id, session_id, agent_key, ended_at, liveness_last_seen_at'
                         )
                         .eq(
                             'id',
@@ -18621,6 +18637,10 @@ app.post(
                         code: 'CALL_AGENT_IDENTITY_MISMATCH',
                         error: '当前通话的 Agent 身份与账号配置不一致，请重新开始通话',
                     })
+                }
+
+                if (!await touchManagedCall({db:supabase,userId:req.userId,callId:callSessionId,call:activeCallSession})) {
+                    return res.status(409).json({ok:false,code:'CALL_LIVENESS_ENDED',error:'当前通话已经结束，请重新开始通话'})
                 }
 
                 callAgentKey = agentIdentity.agentKey
