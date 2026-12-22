@@ -171,7 +171,7 @@ test('manual offline tick saves Thought and runtime state, then skips cooldown',
     let calls=0
     const a=opts(db,async request=>{
         calls++
-        assert.equal(request.model,'gpt-5.6-sol')
+        assert.equal(request.model,'gpt-6.1-sol')
         assert.match(request.input,/明天.*重要的演讲/)
         return response()
     })

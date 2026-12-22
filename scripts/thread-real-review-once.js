@@ -20,7 +20,8 @@ const {
 } = require('../services/cognition/thoughtThreadService')
 const { parseThreadAction } = require('../services/cognition/thoughtThreadCognition')
 
-const MODEL = 'gpt-5.6-sol' // Same Cognition model name as inspected backend source.
+const { getModel } = require('../services/modelConfig')
+const MODEL = getModel('THREAD_MODEL')
 const AGENT_ID = 'star'
 const MAX_THOUGHTS = 50
 const PLAN_LIFETIME_MS = 30 * 60 * 1000

@@ -3,7 +3,7 @@
 // The global default applies only to the existing general-language model routes.
 // A module override wins. Specialized vision, speech and embedding routes are
 // intentionally outside this configuration. Read env at call time.
-const DEFAULT_MODEL = 'gpt-5.6-sol'
+const DEFAULT_MODEL = 'gpt-6.1-sol'
 const MODULE_MODEL_KEYS = Object.freeze([
     'CHAT_MODEL',
     'VOICE_CHAT_MODEL',

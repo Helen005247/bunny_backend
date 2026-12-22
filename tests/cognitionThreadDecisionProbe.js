@@ -8,7 +8,8 @@ const path = require('node:path')
 const { buildCognitionInput, parseCognitionOutput } = require('../services/cognition/cognitionService')
 const { promptThreadContext } = require('../services/cognition/thoughtThreadCognition')
 
-const MODEL = 'gpt-5.6-sol' // matches the uploaded cognitionService.js
+const { getModel } = require('../services/modelConfig')
+const MODEL = getModel('COGNITION_MODEL', {}) // default for offline consumers
 const CASES = Object.freeze(['ordinary', 'continuation'])
 const MAX_RESPONSE_CHARS = 12000
 
@@ -83,7 +84,7 @@ async function run({ env = process.env, print = console.log } = {}) {
         const input = buildCognitionInput(syntheticFixture(name, now))
         const started = Date.now()
         try {
-            const response = await client.responses.create({ model: MODEL, input })
+            const response = await client.responses.create({ model: getModel('COGNITION_MODEL', env), input })
             const output = response?.output_text
             if (typeof output !== 'string' || output.length > MAX_RESPONSE_CHARS) {
                 print(`${name}: response_format=invalid; decision=unknown`)

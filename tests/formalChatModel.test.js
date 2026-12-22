@@ -5,11 +5,11 @@ const fs = require('node:fs')
 const path = require('node:path')
 const {createFormalChatModelService,TABLE} = require('../services/formalChatModel')
 const STAR = 'star-user', GUAI = 'guai-user'
-const OLD = 'gpt-5.6-sol', NEW = 'gpt-6.1-sol'
+const OLD = 'provider/old', NEW = 'gpt-6.1-sol'
 function fixture() {
     const rows = new Map(), calls = [], logs = []
     let broken = false
-    const env = {FORMAL_CHAT_SWITCH_ENABLED:'true', MODEL_TRIAL_MODELS:NEW+',gpt-6.1-sol-high,gpt-6.2-sol,custom', VOICE_CHAT_MODEL:'voice'}
+    const env = {CHAT_MODEL:OLD, FORMAL_CHAT_SWITCH_ENABLED:'true', MODEL_TRIAL_MODELS:NEW+',gpt-6.1-sol-high,gpt-6.2-sol,custom', VOICE_CHAT_MODEL:'voice'}
     const db = {from(table) {
         assert.equal(table,TABLE)
         const filters = {}
@@ -185,4 +185,19 @@ test('storage deadline releases formal text request instead of waiting indefinit
         resolveIdentity:()=>({agentId:'star'}),storageTimeoutMs:5})
     await assert.rejects(service.forChat(STAR,'text'),{code:'FORMAL_MODEL_STORAGE_UNAVAILABLE'})
     assert.equal(signal.aborted,true)
+})
+
+test('6.1 default with switch disabled bypasses a previously stored candidate without DB reads', async()=>{
+    const f=fixture(), s=f.service()
+    await s.update(STAR,choose(NEW))
+    f.env.CHAT_MODEL=NEW
+    f.env.FORMAL_CHAT_SWITCH_ENABLED='false'
+    f.calls.length=0
+    f.breakStorage()
+    assert.equal(await s.forChat(STAR,'text'),NEW)
+    const status=await s.status(STAR)
+    assert.equal(status.default_model,NEW)
+    assert.equal(status.effective_model,NEW)
+    assert.equal(status.enabled,false)
+    assert.equal(f.calls.length,0)
 })

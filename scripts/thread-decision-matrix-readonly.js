@@ -26,7 +26,7 @@ const { getMilestoneContext } = require('../services/milestones/milestoneContext
 const milestoneService = require('../services/milestones/milestoneService')
 const milestoneMemoryBridge = require('../services/milestones/milestoneMemoryBridge')
 
-const MODEL = 'gpt-5.6-sol'
+const { getModel } = require('../services/modelConfig')
 const GROUPS = ['A', 'B', 'C', 'D']
 const THREAD_REASON_CODES = new Set([
   'worth_continuing', 'already_tracked', 'no_continuation_value',
@@ -223,6 +223,7 @@ async function loadSnapshot(db, userId, now) {
 
 async function main() {
   require('dotenv').config({ path: path.resolve(process.cwd(), '.env') })
+  const MODEL = getModel('COGNITION_MODEL')
   const OpenAI = require('openai')
   const { createClient } = require('@supabase/supabase-js')
   const options = optsFromArgs(process.argv.slice(2))

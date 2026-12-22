@@ -65,7 +65,7 @@ test('trusted daily review locks only an actual Star diary, with CAS fields', as
   const db=mockDb()
   let calls=0
   const result=await reviewStarDiaryPrivacy({...args,supabase:db.supabase,
-    callModel: async (request)=>{ calls++;assert.equal(request.model,'gpt-5.6-sol');
+    callModel: async (request)=>{ calls++;assert.equal(request.model,'gpt-6.1-sol');
       assert.match(request.input,/私人日记/);return normalModel('lock',ONE)() }})
   assert.deepEqual(result,{status:'reviewed'})
   assert.equal(calls,1)

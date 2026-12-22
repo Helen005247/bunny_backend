@@ -140,3 +140,20 @@ test('existing Thread rejects compare but inspect can show counts',()=>{
     assert.equal(inspectCounts(s).threads,1)
     assert.throws(()=>validateBaseline(s),/THREAD_ALREADY_EXISTS/)
 })
+
+test('model is resolved from Thread configuration at invocation time', async()=>{
+    const prior=process.env.THREAD_MODEL
+    try {
+        process.env.THREAD_MODEL='provider/thread-probe'
+        const seen=[]
+        await run({snapshot:snap(),client:{responses:{create:async req=>{
+            seen.push(req.model)
+            return {output_text:none}
+        }}}})
+        assert.equal(seen.length,12)
+        assert.ok(seen.every(x=>x==='provider/thread-probe'))
+    } finally {
+        if(prior===undefined) delete process.env.THREAD_MODEL
+        else process.env.THREAD_MODEL=prior
+    }
+})

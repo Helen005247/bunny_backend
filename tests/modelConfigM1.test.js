@@ -6,8 +6,8 @@ const path = require('node:path')
 const { getModel, getChatModel, getModelConfig, MODULE_MODEL_KEYS } = require('../services/modelConfig')
 const { generateReaction } = require('../services/glance/reactionGenerator')
 
-test('all language modules keep the old default when no overrides are set', () => {
-    for (const key of MODULE_MODEL_KEYS) assert.equal(getModel(key, {}), 'gpt-5.6-sol')
+test('all language modules default to 6.1 when no overrides are set', () => {
+    for (const key of MODULE_MODEL_KEYS) assert.equal(getModel(key, {}), 'gpt-6.1-sol')
 })
 test('global model reaches every module', () => {
     const env = { AI_MODEL: 'gpt-6.2-sol' }
@@ -15,15 +15,15 @@ test('global model reaches every module', () => {
 })
 test('module override wins without changing other modules', () => {
     for (const key of MODULE_MODEL_KEYS) {
-        const env = { AI_MODEL: 'gpt-5.6-sol', [key]: 'gpt-6.2-sol' }
+        const env = { AI_MODEL: 'provider/base', [key]: 'gpt-6.2-sol' }
         for (const other of MODULE_MODEL_KEYS) {
-            assert.equal(getModel(other, env), other === key ? 'gpt-6.2-sol' : 'gpt-5.6-sol')
+            assert.equal(getModel(other, env), other === key ? 'gpt-6.2-sol' : 'provider/base')
         }
     }
 })
 test('blank values inherit; model identifiers are not rewritten', () => {
     assert.equal(getModel('CHAT_MODEL', { AI_MODEL: '  gpt-6.2-sol ', CHAT_MODEL: ' ' }), 'gpt-6.2-sol')
-    assert.equal(getModel('CHAT_MODEL', { AI_MODEL: ' ', CHAT_MODEL: ' ' }), 'gpt-5.6-sol')
+    assert.equal(getModel('CHAT_MODEL', { AI_MODEL: ' ', CHAT_MODEL: ' ' }), 'gpt-6.1-sol')
     assert.equal(getModel('CHAT_MODEL', { CHAT_MODEL: 'provider/custom-model' }), 'provider/custom-model')
     assert.throws(() => getModel('AI_API_KEY', {}), /unknown_model_config_key/)
 })
@@ -85,4 +85,12 @@ test('active runtime language calls use the shared config; voice fallbacks agree
         assert.equal(body.includes('gpt-5.6-sol'), false, rel)
     }
     assert.equal(server.includes('gpt-5.6-sol'), false)
+})
+
+test('6.1 global default does not override a separately pinned idle game model', () => {
+    const cfg = getModelConfig({GAME_MODEL:'provider/legacy-game'})
+    assert.equal(cfg.AI_MODEL, 'gpt-6.1-sol')
+    assert.equal(cfg.CHAT_MODEL, 'gpt-6.1-sol')
+    assert.equal(cfg.GAME_MODEL, 'provider/legacy-game')
+    assert.equal(cfg.DIARY_MODEL, 'gpt-6.1-sol')
 })

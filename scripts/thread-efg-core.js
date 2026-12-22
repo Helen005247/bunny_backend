@@ -3,6 +3,7 @@ const crypto = require('node:crypto')
 const { asModelPayload, buildPrompt, parseModelDecision, classifyThoughts } =
     require('./thread-efg-original-review-adapter')
 const { preflightThreadAction } = require('../services/cognition/thoughtThreadCognition')
+const { getModel } = require('../services/modelConfig')
 
 const OFFICIAL_SEQUENCE = ['E','F','G','G','E','F','F','G','E','E','G','F']
 const TABLE_ALLOW = new Set(['agent_thoughts','agent_thought_threads'])
@@ -113,7 +114,7 @@ function errorCategory(err) {
     if (/model|response|模型没有返回/i.test(msg)) return 'model_response_error'
     return 'model_or_parse_error'
 }
-async function run({snapshot, client, model='gpt-5.6-sol', onRow=()=>{}}) {
+async function run({snapshot, client, model=getModel('THREAD_MODEL'), onRow=()=>{}}) {
     const frozen=structuredClone(snapshot)
     const promptSet=prompts(frozen)
     const rows=[]

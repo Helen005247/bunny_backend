@@ -102,7 +102,7 @@ test('shadow invokes real opportunity evaluator contract and returns candidate',
   await withShadowEnv(async()=>{
     let count=0
     const result=await evaluateOpportunity(base({mode:'shadow',callModel:async({model,input})=>{
-      assert.equal(model,'gpt-5.6-sol')
+      assert.equal(model,'gpt-6.1-sol')
       assert(input.includes('"101"'))
       count++
       return {output_text:createRaw()}
