@@ -1,0 +1,60 @@
+name: Cognition Model Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Test Cognition without database writes
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+        run: |
+          node <<'NODE'
+          const OpenAI = require('openai')
+          const { syntheticFixture } = require('./tests/cognitionThreadDecisionProbe')
+          const { buildCognitionInput, parseCognitionOutput } = require('./services/cognition/cognitionService')
+          const client = new OpenAI({
+            apiKey: process.env.AI_API_KEY,
+            baseURL: process.env.AI_BASE_URL,
+            maxRetries: 0,
+            timeout: 90000
+          })
+          async function main() {
+            for (const name of ['ordinary', 'continuation']) {
+              const now = new Date()
+              const response = await client.responses.create({
+                model: 'gpt-6.1-sol',
+                input: buildCognitionInput(syntheticFixture(name, now))
+              })
+              const result = parseCognitionOutput(response.output_text, now)
+              console.log(JSON.stringify({
+                case: name,
+                parse: 'valid',
+                thought: result.shouldStore,
+                thread: result.threadAction.type,
+                diary: result.diaryIntent.action,
+                threadInvalid: result.threadActionInvalid,
+                diaryInvalid: result.diaryIntentInvalid
+              }))
+              if (result.threadActionInvalid || result.diaryIntentInvalid) {
+                process.exitCode = 1
+              }
+            }
+          }
+          main().catch(() => {
+            console.error('Cognition probe failed')
+            process.exitCode = 1
+          })
+          NODE
