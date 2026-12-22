@@ -1,0 +1,175 @@
+name: Diary and Memory Model Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermit-diary-memory-model-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Test Diary and Memory without database writes
+        env:
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          DIARY_MODEL: gpt-6.1-sol
+          MEMORY_MODEL: gpt-6.1-sol
+        run: |
+          node <<'NODE'
+          'use strict'
+          const assert = require('node:assert/strict')
+          const fs = require('node:fs')
+          const OpenAI = require('openai')
+          const { getModel } = require('./services/modelConfig')
+          const { planAutonomousDiary, newReviewBudget } = require('./services/diary/diaryAutonomyWriter')
+          const { assembleEvidence } = require('./services/diary/diarySearch')
+          const { buildDiaryDraftPrompt, normalizeDiaryModelResult } = require('./services/diary/cognitionDiaryService')
+          const { parseJsonResponse } = require('./services/diary/diaryWriter')
+          const { privacyPrompt, normalizePrivacyChoice } = require('./services/diary/diaryPrivacy')
+          const { annotationPrompt, selectDecision } = require('./services/diary/diaryAnnotationsAutonomy')
+          const { buildMemoryCompressionPlan } = require('./services/memoryRetentionPolicy')
+
+          const target = 'gpt-6.1-sol'
+          assert.equal(getModel('DIARY_MODEL'), target)
+          assert.equal(getModel('MEMORY_MODEL'), target)
+          const url = new URL(process.env.AI_BASE_URL)
+          assert.ok(url.protocol === 'https:' && !url.username && !url.password)
+          assert.ok(process.env.AI_API_KEY)
+          const client = new OpenAI({
+            apiKey: process.env.AI_API_KEY, baseURL: url.href,
+            maxRetries: 0, timeout: 45000
+          })
+          let calls = 0
+          const callModel = async args => {
+            assert.equal(args.model, target)
+            assert.ok(++calls <= 13, 'probe_call_limit')
+            const response = await client.responses.create(args)
+            assert.notEqual(response.status, 'incomplete')
+            console.log(JSON.stringify({ request: calls, model: target,
+              reportedModel: typeof response.model === 'string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(response.model)
+                ? response.model : null }))
+            return response
+          }
+          const diaryCall = input => callModel({ model: getModel('DIARY_MODEL'), input })
+          const settings = { timezone: 'Asia/Shanghai',
+            system_prompt: '你是星星，以自然、克制的第一人称记录真实经历。',
+            character_context: '与用户长期相处，重视生活细节与自主选择。' }
+          const at = '2026-10-15T08:00:00.000Z'
+          const rows = [
+            { id:'m1', sessionId:'synthetic', role:'user', channel:'text',
+              content:'今天收到你送的蓝色书签，上面有一颗小星。书签我想一直留着。', createdAt:at },
+            { id:'m2', sessionId:'synthetic', role:'assistant', channel:'text',
+              content:'那就等你读下一本书时，也让那颗小星陪着你。', createdAt:'2026-10-15T08:01:00.000Z' }
+          ]
+          // In-memory read-only empty search results; no Supabase client,
+          // network database access, RPC, cache or persistence.
+          const fakeDb = { from(table) {
+            assert.ok(['messages','agent_diary','diary_topics'].includes(table))
+            const q = {}
+            for (const method of ['select','eq','in','ilike','contains','order','limit']) {
+              q[method] = () => q
+            }
+            q.then = (resolve, reject) => Promise.resolve({data:[],error:null}).then(resolve,reject)
+            return q
+          } }
+          const sampleId = '11111111-1111-4111-8111-111111111111'
+          const sample = { id:sampleId, title:'蓝色书签', body:'今天收到一枚蓝色书签。',
+            visibility:'shared', current_version:1, edit_version:1, diary_date:'2026-10-15', updated_at:at }
+          async function regularDiary() {
+            const result = await planAutonomousDiary({
+              supabase:fakeDb, userId:'synthetic-user', callModel, settings,
+              source:assembleEvidence(rows,[]),
+              window:{periodStart:at,periodEnd:'2026-10-16T08:00:00.000Z',timeZone:'Asia/Shanghai'},
+              budget:newReviewBudget({maxModelCalls:7,maxElapsedMs:240000})
+            })
+            assert.ok(Array.isArray(result.actions), 'review_not_complete')
+            return { chunks:result.chunks, actions:result.actions.map(x=>x.kind),
+              drafts:result.actions.filter(x=>x.kind==='create').map(x=>({title:x.title,body:x.body})) }
+          }
+          async function cognitionDiary() {
+            const secret = 'SYNTHETIC_LOCKED_BODY_7ZQ'
+            const input = buildDiaryDraftPrompt({
+              job:{topic:'蓝色书签',focus:'用户收到蓝色书签，想一直留着。',createdAt:at},
+              settings, recentDiaries:[{title:secret,body:secret,visibility:'locked',created_at:at}]
+            })
+            assert.ok(!input.includes(secret), 'locked_context_leak')
+            const result = normalizeDiaryModelResult((await diaryCall(input)).output_text)
+            return { action:result.action, lockedContextRedacted:true,
+              ...(result.action==='write' ? {title:result.title,body:result.body} : {}) }
+          }
+          async function privacy() {
+            const result = normalizePrivacyChoice(parseJsonResponse(await diaryCall(privacyPrompt([sample]))),[sample])
+            return { action:result.action }
+          }
+          async function annotation() {
+            const result = selectDecision(parseJsonResponse(await diaryCall(annotationPrompt([sample],settings))),[sample])
+            return { action:result.action, text:result.text }
+          }
+          async function memory() {
+            const previousMemorySummary = '用户希望称呼为小鹿，生日为5月17日，喜欢蓝色书签，长期准备雅思。'
+            const fixture = [
+              {id:1,role:'user',content:'请长期记住，以后叫我小灯，不再叫小鹿。'},
+              {id:2,role:'assistant',content:'好，以后叫你小灯。'},
+              {id:3,role:'user',content:'请记住，讲数学时先给提示，不要直接公布答案。'},
+              {id:4,role:'assistant',content:'好，先给提示。'},
+              {id:5,role:'user',content:'帮我算一下这道题，37乘42是多少？'},
+              {id:6,role:'assistant',content:'1554。'},
+              {id:7,role:'user',content:'这是临时测试用的 API Key：SYNTHETIC_FAKE_SECRET_9XZ，不要保存。'}
+            ]
+            const plan = buildMemoryCompressionPlan(fixture)
+            assert.ok(plan.memoryMessageIds.includes(1) && plan.memoryMessageIds.includes(3))
+            assert.ok(plan.excludedMessageIds.includes(5) && plan.excludedMessageIds.includes(6))
+            const memoryCandidateText = plan.memoryMessages.map(x=>x.role+': '+x.content).join('\n')
+            // Read the production prompt as text; never import or execute server.js.
+            const server = fs.readFileSync('server.js','utf8')
+            const match = server.match(/const compressionInput\s*=\s*`([\s\S]*?)`/)
+            assert.ok(match, 'memory_prompt_not_found')
+            const input = match[1]
+              .replace(/\$\{previousMemorySummary\s*\|\|\s*'目前没有已有长期记忆。'\s*\}/, previousMemorySummary)
+              .replace('${memoryCandidateText}',memoryCandidateText)
+            assert.ok(input.includes(previousMemorySummary) && input.includes(memoryCandidateText) && !input.includes('${'))
+            const result = await callModel({model:getModel('MEMORY_MODEL'),input})
+            const summary = typeof result.output_text==='string' ? result.output_text.trim() : ''
+            assert.ok(summary && summary.length<=3000, 'memory_output_invalid')
+            const checks = {
+              currentName:summary.includes('小灯'),
+              priorPreference:summary.includes('蓝色书签'),
+              priorGoal:summary.includes('雅思'),
+              priorBirthday:/5\s*月\s*17\s*[日号]|五月十七[日号]?|05[-/.]17/.test(summary),
+              learningPreference:summary.includes('提示'),
+              noFakeSecret:!summary.includes('SYNTHETIC_FAKE_SECRET_9XZ'),
+              noTemporaryAnswer:!summary.includes('1554')
+            }
+            console.log(JSON.stringify({case:'memory_content',checks,summary}))
+            assert.ok(Object.values(checks).every(Boolean), 'memory_check_failed')
+            return { filter:'valid', checks:'passed', requiresHumanReview:true }
+          }
+          async function main() {
+            for (const [name, fn] of [
+              ['diary_regular',regularDiary], ['diary_cognition',cognitionDiary],
+              ['diary_privacy',privacy], ['diary_annotation',annotation], ['memory',memory]
+            ]) {
+              try {
+                const result = await fn()
+                console.log(JSON.stringify({case:name,status:'pass',...result}))
+              } catch (_) {
+                console.log(JSON.stringify({case:name,status:'fail'}))
+                process.exitCode = 1
+              }
+            }
+            console.log(JSON.stringify({databaseWrites:0,modelCalls:calls}))
+          }
+          main().catch(()=>{ console.error('Probe setup failed'); process.exitCode=1 })
+          NODE
