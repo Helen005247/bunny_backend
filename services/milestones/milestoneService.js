@@ -1,3 +1,5 @@
+const { projectMilestone, localCalendarDate, validCalendarZone } = require('./milestoneDates')
+
 function normalizeMilestoneInput({
     userId,
     agentId = 'star',
@@ -93,34 +95,40 @@ async function getUpcomingMilestones({
     userId,
     agentId = 'star',
     days = 30,
+    timeZone,
+    now = new Date(),
 }) {
-    if (!supabase) {
-        throw new Error('读取 milestones 时缺少 supabase')
+    if (!supabase) throw new Error('读取 milestones 时缺少 supabase')
+    if (!userId) throw new Error('读取 milestones 时缺少 user_id')
+    if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('invalid_milestone_days')
+    // Other read-only consumers (including debug) can resolve the same stored
+    // timezone without creating settings. Chat and cognition pass it directly.
+    if (timeZone === undefined) {
+        const {data, error} = await supabase.from('settings').select('timezone')
+            .eq('user_id', userId).eq('session_id', 'global').maybeSingle()
+        if (error) throw error
+        timeZone = data?.timezone
     }
-    if (!userId) {
-        throw new Error('读取 milestones 时缺少 user_id')
+    const zone = validCalendarZone(timeZone) || 'UTC'
+    const today = localCalendarDate(now, zone)
+    if (!today) throw new Error('invalid_milestone_now')
+    // Past anchor dates must remain eligible. Scope each read by owner/agent;
+    // paginate to avoid silently missing older annual milestones.
+    const results = [], pageSize = 200
+    for (let offset = 0;; offset += pageSize) {
+        const {data, error} = await supabase.from('milestones')
+            .select('id, user_id, agent_id, title, description, event_date, metadata')
+            .eq('user_id', userId).eq('agent_id', agentId)
+            .order('id', {ascending: true}).range(offset, offset + pageSize - 1)
+        if (error) throw error
+        const rows = data || []
+        for (const row of rows) {
+            const occurrence = projectMilestone(row, {today, timeZone: zone, days})
+            if (occurrence) results.push(occurrence)
+        }
+        if (rows.length < pageSize) break
     }
-
-    const now = new Date()
-    const future = new Date(now)
-    future.setDate(future.getDate() + days)
-
-    const { data, error } = await supabase
-        .from('milestones')
-        .select(
-            'id, user_id, agent_id, title, description, event_date, metadata'
-        )
-        .eq('user_id', userId)
-        .eq('agent_id', agentId)
-        .gte('event_date', now.toISOString())
-        .lte('event_date', future.toISOString())
-        .order('event_date', { ascending: true })
-
-    if (error) {
-        throw error
-    }
-
-    return data || []
+    return results.sort((a, b) => a.days_remaining - b.days_remaining || String(a.id).localeCompare(String(b.id)))
 }
 
 module.exports = {

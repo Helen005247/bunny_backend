@@ -82,9 +82,11 @@ function buildMilestoneContext(milestones = []) {
             title: milestone.title,
             description: milestone.description || null,
             eventDate: milestone.event_date,
-            daysRemaining: calculateDaysRemaining(
-                milestone.event_date
-            ),
+            daysRemaining: Number.isInteger(milestone.days_remaining) ? milestone.days_remaining : calculateDaysRemaining(milestone.event_date),
+            occurrenceDate: milestone.occurrence_date || null,
+            originalDate: milestone.original_date || null,
+            recurrence: milestone.recurrence || 'once',
+            anniversaryYears: milestone.anniversary_years ?? null,
             category: metadata.category || null,
             importance: metadata.importance || null,
             emotion: metadata.emotion || null,
@@ -115,6 +117,14 @@ function buildMilestoneContext(milestones = []) {
         .map((item) => {
             const details = []
 
+            if (item.occurrenceDate) details.push(`date: ${item.occurrenceDate}`)
+            if (item.recurrence === 'yearly') {
+                details.push('annual anniversary')
+                if (item.anniversaryYears !== null) {
+                    details.push(`original date: ${item.originalDate}`)
+                    if (item.anniversaryYears > 0) details.push(`years since original event: ${item.anniversaryYears}`)
+                }
+            }
             if (item.category) {
                 details.push(
                     `category: ${item.category}`
@@ -157,7 +167,7 @@ function buildMilestoneContext(milestones = []) {
 
             return (
                 `- ${item.title}: ` +
-                `${item.daysRemaining} days remaining` +
+                (item.daysRemaining === 0 ? 'today' : `${item.daysRemaining} days remaining`) +
                 extra +
                 relationshipNote
             )
@@ -168,6 +178,14 @@ function buildMilestoneContext(milestones = []) {
         hasUpcomingMilestones: surfacedMilestones.length > 0,
         upcomingMilestones: evaluatedMilestones,
         surfacedMilestones,
+        // Cognition has a strict 220-character budget. Keep the actual dates
+        // first rather than truncating the long chat-context preamble.
+        cognitionText: surfacedMilestones.map(item => {
+            const when = item.daysRemaining === 0 ? '今天' : `${item.daysRemaining}天后`
+            const years = item.anniversaryYears > 0 ? `，${item.anniversaryYears}周年` : ''
+            const original = years && item.originalDate ? `，始于${item.originalDate}` : ''
+            return `${when} ${item.occurrenceDate || ''} ${String(item.title || '').slice(0,60)}${years}${original}`
+        }).join('；') + '。仅作日期背景，不强制提及。',
         text:
             'Upcoming meaningful events in the relationship.\n' +
             'Shared experiences and events related to the user carry the highest relationship priority, ' +
@@ -226,6 +244,8 @@ async function getMilestoneContext({
     userId,
     agentId = 'star',
     days = 30,
+    timeZone,
+    now,
 }) {
     if (!milestoneService ||
         typeof milestoneService.getUpcomingMilestones !== 'function') {
@@ -240,6 +260,8 @@ async function getMilestoneContext({
             userId,
             agentId,
             days,
+            timeZone,
+            now,
         })
 
     const context = buildMilestoneContext(milestones)

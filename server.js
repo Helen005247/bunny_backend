@@ -294,13 +294,14 @@ app.use(
                 // this user has selected an active Xingxing character_lore row.
                 enabled: userHasLumiereLore(characterLore),
             }),
-        getMilestoneContext: ({ userId, agentId }) => getMilestoneContext({
+        getMilestoneContext: ({ userId, agentId, timeZone, now }) => getMilestoneContext({
             milestoneService,
             milestoneMemoryBridge,
             supabase,
             userId,
             agentId,
             days: 30,
+            timeZone, now,
         }),
     })
 )
@@ -17841,6 +17842,7 @@ async function buildSharedChatContext({
                         'star',
                     days:
                         365,
+                    timeZone: settings?.timezone ?? null,
                 })
         } catch (milestoneError) {
             // Milestone 是增强上下文，不应该因为数据库或检索异常阻断普通聊天。

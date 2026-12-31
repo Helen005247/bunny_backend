@@ -197,7 +197,7 @@ function buildCognitionInput({ now, state, wakeReasons, messages, settings,
         recentMessages,
         conversationReviewSummary: reviewSummary,
         latestRelationshipMemory: excerptMemorySummary(memory?.summary),
-        milestoneContext: clip(milestones?.text, 220),
+        milestoneContext: clip(milestones?.cognitionText ?? milestones?.text, 220),
         previousThoughts: (recentThoughts || []).slice(0, 3).map((item) => ({
             at: item.created_at,
             text: clip(item.content, 80),
@@ -485,6 +485,7 @@ async function runCognitionTick({
     let workingState = wake.state
     let phase = 'load_context'
     try {
+        const settingsPromise = readOptional('settings', () => getSettings?.(identity.userId), null)
         const [conversation, settingsRead, memoryRead, milestonesRead,
             previousThoughtsRead, threadContextRead] = await Promise.all([
             readCognitionConversation({
@@ -492,9 +493,10 @@ async function runCognitionTick({
                 sessionId: reviewSessionId, latestUser, metadata: wake.state.metadata,
                 now: nowDate,
             }),
-            readOptional('settings', () => getSettings?.(identity.userId), null),
+            settingsPromise,
             readOptional('memory', () => getLatestMemory?.(identity.userId), null),
-            readOptional('milestones', () => getMilestoneContext?.(identity), null),
+            readOptional('milestones', async () => getMilestoneContext?.({ ...identity,
+                timeZone: (await settingsPromise).value?.timezone ?? null, now: nowDate }), null),
             readOptional('thoughts', () => getRecentThoughts({ supabase, ...identity,
                 limit: 3, now: nowDate }), []),
             readOptional('thought threads', () => loadThreadContext({
